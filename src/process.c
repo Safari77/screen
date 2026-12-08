@@ -58,6 +58,7 @@
 #include "logfile.h"
 #include "mark.h"
 #include "misc.h"
+#include "nethack.h"
 #include "resize.h"
 #include "search.h"
 #include "socket.h"
@@ -3395,6 +3396,22 @@ static void DoCommandCompacthist(struct action *act)
 		OutputMsg(0, "%scompacting history lines", compacthist ? "" : "not ");
 }
 
+#ifdef NETHACK
+static void DoCommandNethack(struct action *act)
+{
+	int msgok = display && !*rc_name;
+
+	if (ParseOnOff(act, &nethackflag) == 0 && msgok)
+		OutputMsg(0, "nethack-style messages %s", nethackflag ? "on" : "off");
+}
+#else
+static void DoCommandNethack(struct action *act)
+{
+	(void)act;
+	Msg(0, "nethack disabled at build time");
+}
+#endif
+
 static void DoCommandHardcopy_append(struct action *act)
 {
 	(void)ParseOnOff(act, &hardcopy_append);
@@ -5111,6 +5128,9 @@ void DoAction(struct action *act)
 	case RC_COMPACTHIST:
 		DoCommandCompacthist(act);
 		break;
+	case RC_NETHACK:
+		DoCommandNethack(act);
+		break;
 	case RC_HARDCOPY_APPEND:
 		DoCommandHardcopy_append(act);
 		break;
@@ -6274,43 +6294,55 @@ static void ShowInfo(void)
 	Msg(0, "%s %d(%s)", buf, wp->w_number, wp->w_title);
 }
 
-static void ShowDInfo(void)
+
+static void
+ShowDInfo(void)
 {
-	char buf[512], *p;
-	int l, w;
+	char   buf[512]  = {0};
+	size_t cap       = sizeof(buf);
+	size_t used      = 0;
+	int n;
+
 	if (display == NULL)
 		return;
-	p = buf;
-	l = 512;
-	sprintf(p, "(%d,%d)", D_width, D_height);
-	w = strlen(p);
-	l -= w;
-	p += w;
-	if (D_encoding) {
-		*p++ = ' ';
-		strncpy(p, EncodingName(D_encoding), l);
-		w = strlen(p);
-		l -= w;
-		p += w;
+
+	n = snprintf(buf + used, cap - used, "(%d,%d)", D_width, D_height);
+	if (n > 0)
+		used += ((size_t)n < cap - used) ? (size_t)n : (cap - used - 1);
+
+	if (D_encoding && used + 1 < cap) {
+		const char *enc = EncodingName(D_encoding);
+		if (enc) {
+			n = snprintf(buf + used, cap - used, " %s", enc);
+			if (n > 0)
+				used += ((size_t)n < cap - used) ? (size_t)n : (cap - used - 1);
+		}
 	}
-	if (D_CXT) {
-		strncpy(p, " xterm", l);
-		w = strlen(p);
-		l -= w;
-		p += w;
+
+	/* Terminal/display capability flags */
+	if (D_CXT && used + 1 < cap) {
+		n = snprintf(buf + used, cap - used, " xterm");
+		if (n > 0)
+			used += ((size_t)n < cap - used) ? (size_t)n : (cap - used - 1);
 	}
-	if (D_hascolor) {
-		strncpy(p, " color", l);
-		w = strlen(p);
-		l -= w;
-		p += w;
+
+	if (D_hascolor && used + 1 < cap) {
+		n = snprintf(buf + used, cap - used, " color");
+		if (n > 0)
+			used += ((size_t)n < cap - used) ? (size_t)n : (cap - used - 1);
 	}
-	if (D_CG0)
-		strncpy(p, " iso2022", l);
-	else if (D_CS0 && *D_CS0)
-		strncpy(p, " altchar", l);
+
+	/* Mutualy exclusive character set mode */
+	if (used + 1 < cap) {
+		if (D_CG0)
+			snprintf(buf + used, cap - used, " iso2022");
+		else if (D_CS0 && *D_CS0)
+			snprintf(buf + used, cap - used, " altchar");
+	}
+
 	Msg(0, "%s", buf);
 }
+
 
 static void AKAFin(char *buf, size_t len, void *data)
 {
@@ -7219,7 +7251,7 @@ void RefreshXtermOSC(void)
 {
 	Window *p = Layer2Window(D_forecv->c_layer);
 
-	for (int i = 4; i >= 0; i--)
+	for (int i = 7; i >= 0; i--)
 		SetXtermOSC(i, p ? p->w_xtermosc[i] : NULL, "\a");
 }
 
@@ -7243,7 +7275,7 @@ void RefreshXtermOSC(void)
  */
 uint64_t ParseAttrColor(char *str, int msgok)
 {
-	uint64_t r;
+	uint64_t r = 0;
 
 	uint32_t attr = 0;
 	uint32_t bg = 0, fg = 0;
@@ -7253,6 +7285,29 @@ uint64_t ParseAttrColor(char *str, int msgok)
 	uint8_t *cm;
 	cl = &fg;
 	cm = &fm;
+
+	while (*str == ' ')
+		str++;
+	switch (*str) {
+	case '+':
+		r = REND_ADD;
+		break;
+	case '-':
+		/* A leading '-' without attributes still resets a colour. */
+		if (str[1] && strchr("dubril", str[1]))
+			r = REND_SUB;
+		break;
+	case '!':
+		r = REND_XOR;
+		break;
+	case '=':
+		r = REND_SET;
+		break;
+	}
+	if (r) {
+		str++;
+		fm = bm = 3;
+	}
 
 	while (*str) {
 		if (*cm < 4) {
@@ -7293,7 +7348,7 @@ uint64_t ParseAttrColor(char *str, int msgok)
 			case '7':
 			case '8':
 			case '9':
-				if (!*cm) *cm = 1;
+				if (!*cm || *cm == 3) *cm = 1;
 				*cl = *cl * 10 + (*str - '0');
 				break;
 			case ';':
@@ -7358,7 +7413,7 @@ uint64_t ParseAttrColor(char *str, int msgok)
 	 *       about upper boundaries.
 	 */
 	if (fm == 4) {
-		if (fg <= 0x03000000)
+		if ((fg & 0x0F000000) == 0x03000000)
 		{
 			fg &= 0x0FFF;
 			fg = ((fg & 0x0F00) << 8) | ((fg & 0x0F0) << 4) | (fg & 0x0F);
@@ -7373,7 +7428,7 @@ uint64_t ParseAttrColor(char *str, int msgok)
 		}
 	}
 	if (bm == 4) {
-		if (bg <= 0x03000000)
+		if ((bg & 0x0F000000) == 0x03000000)
 		{
 			bg &= 0x0FFF;
 			bg = ((bg & 0x0F00) << 8) | ((bg & 0x0F0) << 4) | (bg & 0x0F);
@@ -7388,7 +7443,7 @@ uint64_t ParseAttrColor(char *str, int msgok)
 		}
 	}
 
-	r = (((uint64_t)attr & 0x0FF) << 56);
+	r |= (((uint64_t)attr & 0x0FF) << 56);
 
 	r |= (((uint64_t)bg & 0x0FFFFFF) << 24);
 	r |= ((uint64_t)fg & 0x0FFFFFF);
@@ -7405,16 +7460,17 @@ uint64_t ParseAttrColor(char *str, int msgok)
  *	xx 00 00 00 00 00 00 00 - attr
  *	00 x0 00 00 00 00 00 00 - what kind of background
  *	00 0x 00 00 00 00 00 00 - what kind of foreground
- *	                          0 - default, 1 - base 16; 2 - 256, 4 - truecolor
+ *	                          0 - default, 1 - base 16; 2 - 256, 3 - keep, 4 - truecolor
  *	00 00 xx xx xx 00 00 00 - background
  *	00 00 00 00 00 xx xx xx - foreground
+ *	Spare bits encode REND_ADD/SUB/XOR/SET (see ansi.h).
  *	mc -structure to modify
  */
 void ApplyAttrColor(uint64_t i, struct mchar *mc)
 {
 	uint32_t a, b, f;
 	unsigned char h;
-	a = (0xFF00000000000000 & i) >> 56;
+	a = (0x7F00000000000000 & i) >> 56;
 	b = (0x0000FFFFFF000000 & i) >> 24;
 	f = (0x0000000000FFFFFF & i);
 
@@ -7427,7 +7483,21 @@ void ApplyAttrColor(uint64_t i, struct mchar *mc)
 	if (h & 0x02) f |= 0x02000000;
 	if (h & 0x01) f |= 0x01000000;
 	
-	mc->attr	= a;
-	mc->colorbg	= b;
-	mc->colorfg	= f;
+	switch (i & REND_XOR) {
+	case REND_ADD:
+		mc->attr |= a;
+		break;
+	case REND_SUB:
+		mc->attr &= ~a;
+		break;
+	case REND_XOR:
+		mc->attr ^= a;
+		break;
+	default:
+		mc->attr = a;
+	}
+	if ((i & REND_KEEP_BG) != REND_KEEP_BG)
+		mc->colorbg = b;
+	if ((i & REND_KEEP_FG) != REND_KEEP_FG)
+		mc->colorfg = f;
 }

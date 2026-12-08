@@ -1,4 +1,4 @@
-/* Copyrigth (c) 2024
+/* Copyrigth (c) 2024-2026
  *      Alexander Naumov (alexander_naumov@opensuse.org)
  * Copyright (c) 2013
  *      Mike Gerwitz (mtg@gnu.org)
@@ -34,11 +34,8 @@
  */
 
 #include "config.h"
-
 #include "winmsg.h"
-
 #include "screen.h"
-
 #include "fileio.h"
 #include "help.h"
 #include "logfile.h"
@@ -63,34 +60,40 @@ static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
 /* escape char for backtick output */
 #define WINMSG_BT_ESC '\005'
 
-/* redundant definition abstraction for escape character handlers; note that
- * a variable varadic macro name is a gcc extension and is not portable, so
- * we instead use two separate macros */
-#define WINMSG_ESC_PARAMS \
-	__attribute__((unused)) WinMsgEsc *esc, \
-	__attribute__((unused)) char **src, \
-	__attribute__((unused)) WinMsgBufContext *wmbc, \
-	__attribute__((unused)) WinMsgCond *cond
-#define winmsg_esc__name(name) __WinMsgEsc##name
-#define winmsg_esc__def(name) static void winmsg_esc__name(name)
-#define winmsg_esc(name) winmsg_esc__def(name)(WINMSG_ESC_PARAMS)
-#define winmsg_esc_ex(name, ...) winmsg_esc__def(name)(WINMSG_ESC_PARAMS, __VA_ARGS__)
-#define WINMSG_ESC_ARGS &esc, &s, wmbc, cond
-#define WinMsgDoEsc(name) winmsg_esc__name(name)(WINMSG_ESC_ARGS)
-#define WinMsgDoEscEx(name, ...) winmsg_esc__name(name)(WINMSG_ESC_ARGS, __VA_ARGS__)
+typedef struct {
+	WinMsgEsc *esc;
+	char **src;
+	WinMsgBufContext *wmbc;
+	WinMsgCond *cond;
+	Window *win;
+	Event *ev;
+	struct tm *tm;
+	struct timeval *now;
+	int *tick;
+	int *qmnumrend;
+	int *numpad;
+	int *lastpad;
+	int padlen;
+	int rec;
+	bool hide_cur;
+} WinMsgParseCtx;
 
+typedef void (*winmsg_esc_handler_t)(WinMsgParseCtx *ctx);
 static void _MakeWinMsgEvRec(WinMsgBufContext *, WinMsgCond *, char *, Window *, int *, int);
 
 
-/* TODO: remove the redundant arguments */
-static char *pad_expand(WinMsgBuf *winmsg, char *buf, char *p, int numpad, int padlen)
+static char *
+pad_expand(WinMsgBuf *winmsg, char *buf, char *p, int numpad, int padlen)
 {
-	char *pn, *pn2;
-	int i, r;
+	char *pn;
+    char *pn2;
+	int   i;
+    int   r;
 
 	padlen = padlen - (p - buf);	/* space for rent */
 	if (padlen < 0)
 		padlen = 0;
+
 	pn2 = pn = p + padlen;
 	r = winmsg->numrend;
 	while (p >= buf) {
@@ -113,7 +116,9 @@ static char *pad_expand(WinMsgBuf *winmsg, char *buf, char *p, int numpad, int p
 	return pn2;
 }
 
-int AddWinMsgRend(WinMsgBuf *winmsg, const char *str, uint64_t r)
+
+int
+AddWinMsgRend(WinMsgBuf *winmsg, const char *str, uint64_t r)
 {
 	if (winmsg->numrend >= MAX_WINMSG_REND || str < winmsg->buf || str >= winmsg->buf + MAXSTR)
 		return -1;
@@ -123,86 +128,105 @@ int AddWinMsgRend(WinMsgBuf *winmsg, const char *str, uint64_t r)
 }
 
 
-winmsg_esc_ex(Wflags, Window *win)
+static void
+winmsg_esc_wflags(WinMsgParseCtx *ctx)
 {
-	*wmbc->p = '\0';
+	*ctx->wmbc->p = '\0';
 
-	if (win)
-		AddWindowFlags(wmbc->p, wmbc_bytesleft(wmbc), win);
+	if (ctx->win)
+		AddWindowFlags(ctx->wmbc->p, wmbc_bytesleft(ctx->wmbc), ctx->win);
 
-	if (*wmbc->p)
-		wmc_set(cond);
+	if (*ctx->wmbc->p)
+		wmc_set(ctx->cond);
 
-	wmbc_fastfw0(wmbc);
+	wmbc_fastfw0(ctx->wmbc);
 }
 
-winmsg_esc(Pid)
+
+static void
+winmsg_esc_pid(WinMsgParseCtx *ctx)
 {
-	wmbc_printf(wmbc, "%d", (esc->flags.plus && display) ? D_userpid : getpid());
+	wmbc_printf(ctx->wmbc, "%d", (ctx->esc->flags.plus && display) ? D_userpid : getpid());
 }
 
-winmsg_esc_ex(Backtick, int id, Window *win, int *tick, struct timeval *now, int rec)
+
+static void
+winmsg_esc_backtick(WinMsgParseCtx *ctx)
 {
 	Backtick *bt;
 	char *btresult;
 
-	if (!(bt = bt_find_id(id)))
+	if (!(bt = bt_find_id(ctx->esc->num)))
 		return;
 
 	/* TODO: not re-entrant; static buffer returned */
-	btresult = runbacktick(bt, tick, now->tv_sec);
-	_MakeWinMsgEvRec(wmbc, cond, btresult, win, tick, rec);
+	btresult = runbacktick(bt, ctx->tick, ctx->now->tv_sec);
+	_MakeWinMsgEvRec(ctx->wmbc, ctx->cond, btresult, ctx->win, ctx->tick, ctx->rec);
 }
 
-winmsg_esc_ex(CopyMode, Event *ev)
+
+static void
+winmsg_esc_copy_mode(WinMsgParseCtx *ctx)
 {
-	if (display && ev && ev != &D_hstatusev) {	/* Hack */
+	if (display && ctx->ev && ctx->ev != &D_hstatusev) {	/* Hack */
 		/* Is the layer in the current canvas in copy mode? */
-		Canvas *cv = (Canvas *)ev->data;
-		if (ev == &cv->c_captev && cv->c_layer->l_layfn == &MarkLf)
-			wmc_set(cond);
+		Canvas *cv = (Canvas *)ctx->ev->data;
+		if (ctx->ev == &cv->c_captev && cv->c_layer->l_layfn == &MarkLf)
+			wmc_set(ctx->cond);
 	}
 }
 
-winmsg_esc(EscSeen)
+static void
+winmsg_esc_esc_seen(WinMsgParseCtx *ctx)
 {
 	if (display && D_ESCseen) {
-		wmc_set(cond);
+		wmc_set(ctx->cond);
 	}
 }
 
-winmsg_esc_ex(Focus, Window *win, Event *ev)
+static void
+winmsg_esc_focus(WinMsgParseCtx *ctx)
 {
 	/* small hack (TODO: explain.) */
-	if (display && ((ev && ev == &D_forecv->c_captev) || (!ev && win && win == D_fore)))
-		esc->flags.minus ^= 1;
+	if (display && ((ctx->ev && ctx->ev == &D_forecv->c_captev) ||
+	                (!ctx->ev && ctx->win && ctx->win == D_fore)))
+		ctx->esc->flags.minus ^= 1;
 
-	if (esc->flags.minus)
-		wmc_set(cond);
+	if (ctx->esc->flags.minus)
+		wmc_set(ctx->cond);
 }
 
-winmsg_esc(HostName)
+static void
+winmsg_esc_host_name(WinMsgParseCtx *ctx)
 {
-	if (*wmbc_strcpy(wmbc, HostName))
-		wmc_set(cond);
+	if (*wmbc_strcpy(ctx->wmbc, HostName))
+		wmc_set(ctx->cond);
 }
 
-winmsg_esc_ex(Hstatus, Window *win, int *tick, int rec)
+static void
+winmsg_esc_hstatus(WinMsgParseCtx *ctx)
 {
-	if (!win || win->w_hstatus == NULL || *win->w_hstatus == '\0')
+	if (!ctx->win || ctx->win->w_hstatus == NULL || *ctx->win->w_hstatus == '\0')
 		return;
 
-	_MakeWinMsgEvRec(wmbc, cond, win->w_hstatus, win, tick, rec);
+	_MakeWinMsgEvRec(ctx->wmbc, ctx->cond, ctx->win->w_hstatus, ctx->win, ctx->tick, ctx->rec);
 }
 
-winmsg_esc_ex(PadOrTrunc, int *numpad, int *lastpad, int padlen)
+static void
+winmsg_esc_pad_or_trunc(WinMsgParseCtx *ctx)
 {
 	/* TODO: encapsulate */
-	WinMsgBuf *winmsg = wmbc->buf;
-	uint64_t r;
+	WinMsgBuf  *winmsg  = ctx->wmbc->buf;
+	WinMsgEsc  *esc     = ctx->esc;
+	char      **src     = ctx->src;
+	int        *numpad  = ctx->numpad;
+	int        *lastpad = ctx->lastpad;
+	int         padlen  = ctx->padlen;
+	uint64_t    r;
 
-	wmbc_putchar(wmbc, ' ');
-	wmbc->p--; /* TODO: temporary to work with old code */
+	wmbc_putchar(ctx->wmbc, ' ');
+	ctx->wmbc->p--; /* TODO: temporary to work with old code */
+                    /* TODO anaumov: should be replaced (KISS) */
 
 	if (esc->num || esc->flags.zero || esc->flags.plus || esc->flags.lng || (**src != WINESC_PAD)) {
 		/* expand all pads */
@@ -210,9 +234,10 @@ winmsg_esc_ex(PadOrTrunc, int *numpad, int *lastpad, int padlen)
 			esc->num = (esc->flags.plus ? *lastpad : padlen) - esc->num;
 
 			if (!esc->flags.plus && padlen == 0)
-				esc->num = wmbc->p - winmsg->buf;
+				esc->num = ctx->wmbc->p - winmsg->buf;
 
 			esc->flags.plus = 0;
+
 		} else if (!esc->flags.zero) {
 			if (**src != WINESC_PAD && esc->num == 0 && !esc->flags.plus)
 				esc->num = 100;
@@ -221,7 +246,7 @@ winmsg_esc_ex(PadOrTrunc, int *numpad, int *lastpad, int padlen)
 				esc->num = 100;
 
 			if (padlen == 0)
-				esc->num = wmbc->p - winmsg->buf;
+				esc->num = ctx->wmbc->p - winmsg->buf;
 			else
 				esc->num = (padlen - (esc->flags.plus ? *lastpad : 0)) * esc->num / 100;
 		}
@@ -236,36 +261,36 @@ winmsg_esc_ex(PadOrTrunc, int *numpad, int *lastpad, int padlen)
 			esc->num = MAXSTR - 1;
 
 		if (*numpad)
-			wmbc->p = pad_expand(winmsg, winmsg->buf, wmbc->p, *numpad, esc->num);
+			ctx->wmbc->p = pad_expand(winmsg, winmsg->buf, ctx->wmbc->p, *numpad, esc->num);
 
 		*numpad = 0;
-		if (wmbc->p - winmsg->buf > esc->num && !esc->flags.lng) {
+		if (ctx->wmbc->p - winmsg->buf > esc->num && !esc->flags.lng) {
 			int left, trunc;
 
-			if (wmbc->trunc.pos == -1) {
-				wmbc->trunc.pos = *lastpad;
-				wmbc->trunc.perc = 0;
+			if (ctx->wmbc->trunc.pos == -1) {
+				ctx->wmbc->trunc.pos = *lastpad;
+				ctx->wmbc->trunc.perc = 0;
 			}
 
-			trunc = *lastpad + wmbc->trunc.perc * (esc->num - *lastpad) / 100;
+			trunc = *lastpad + ctx->wmbc->trunc.perc * (esc->num - *lastpad) / 100;
 			if (trunc > esc->num)
 				trunc = esc->num;
 			if (trunc < *lastpad)
 				trunc = *lastpad;
 
-			left = wmbc->trunc.pos - trunc;
-			if (left > wmbc->p - winmsg->buf - esc->num)
-				left = wmbc->p - winmsg->buf - esc->num;
+			left = ctx->wmbc->trunc.pos - trunc;
+			if (left > ctx->wmbc->p - winmsg->buf - esc->num)
+				left = ctx->wmbc->p - winmsg->buf - esc->num;
 
 			if (left > 0) {
-				if (left + *lastpad > wmbc->p - winmsg->buf)
-					left = wmbc->p - winmsg->buf - *lastpad;
+				if (left + *lastpad > ctx->wmbc->p - winmsg->buf)
+					left = ctx->wmbc->p - winmsg->buf - *lastpad;
 
-				if (wmbc->p - winmsg->buf - *lastpad - left > 0)
+				if (ctx->wmbc->p - winmsg->buf - *lastpad - left > 0)
 					memmove(winmsg->buf + *lastpad, winmsg->buf + *lastpad + left,
-						wmbc->p - winmsg->buf - *lastpad - left);
+						ctx->wmbc->p - winmsg->buf - *lastpad - left);
 
-				wmbc->p -= left;
+				ctx->wmbc->p -= left;
 				r = winmsg->numrend;
 				while (r && winmsg->rendpos[r - 1] > *lastpad) {
 					r--;
@@ -274,25 +299,25 @@ winmsg_esc_ex(PadOrTrunc, int *numpad, int *lastpad, int padlen)
 						winmsg->rendpos[r] = *lastpad;
 				}
 
-				if (wmbc->trunc.ellip) {
-					if (wmbc->p - winmsg->buf > *lastpad)
+				if (ctx->wmbc->trunc.ellip) {
+					if (ctx->wmbc->p - winmsg->buf > *lastpad)
 						winmsg->buf[*lastpad] = '.';
-					if (wmbc->p - winmsg->buf > *lastpad + 1)
+					if (ctx->wmbc->p - winmsg->buf > *lastpad + 1)
 						winmsg->buf[*lastpad + 1] = '.';
-					if (wmbc->p - winmsg->buf > *lastpad + 2)
+					if (ctx->wmbc->p - winmsg->buf > *lastpad + 2)
 						winmsg->buf[*lastpad + 2] = '.';
 				}
 			}
 
-			if (wmbc->p - winmsg->buf > esc->num) {
-				wmbc->p = winmsg->buf + esc->num;
-				if (wmbc->trunc.ellip) {
+			if (ctx->wmbc->p - winmsg->buf > esc->num) {
+				ctx->wmbc->p = winmsg->buf + esc->num;
+				if (ctx->wmbc->trunc.ellip) {
 					if (esc->num - 1 >= *lastpad)
-						wmbc->p[-1] = '.';
+						ctx->wmbc->p[-1] = '.';
 					if (esc->num - 2 >= *lastpad)
-						wmbc->p[-2] = '.';
+						ctx->wmbc->p[-2] = '.';
 					if (esc->num - 3 >= *lastpad)
-						wmbc->p[-3] = '.';
+						ctx->wmbc->p[-3] = '.';
 				}
 
 				r = winmsg->numrend;
@@ -300,28 +325,28 @@ winmsg_esc_ex(PadOrTrunc, int *numpad, int *lastpad, int padlen)
 					winmsg->rendpos[--r] = esc->num;
 			}
 
-			wmbc->trunc.pos = -1;
-			wmbc->trunc.ellip = false;
+			ctx->wmbc->trunc.pos = -1;
+			ctx->wmbc->trunc.ellip = false;
 
-			if (*lastpad > wmbc->p - winmsg->buf)
-				*lastpad = wmbc->p - winmsg->buf;
+			if (*lastpad > ctx->wmbc->p - winmsg->buf)
+				*lastpad = ctx->wmbc->p - winmsg->buf;
 		}
 
 		if (**src == WINESC_PAD) {
-			while (wmbc->p - winmsg->buf < esc->num)
-				wmbc_putchar(wmbc, ' ');
+			while (ctx->wmbc->p - winmsg->buf < esc->num)
+				wmbc_putchar(ctx->wmbc, ' ');
 
-			*lastpad = wmbc->p - winmsg->buf;
-			wmbc->trunc.pos = -1;
-			wmbc->trunc.ellip = false;
-			return; /* wmbc->p already correctly positioned by wmbc_putchar */
+			*lastpad = ctx->wmbc->p - winmsg->buf;
+			ctx->wmbc->trunc.pos = -1;
+			ctx->wmbc->trunc.ellip = false;
+			return; /* ctx->wmbc->p already correctly positioned by wmbc_putchar */
 		}
 	} else if (padlen) {
-		*wmbc->p = CHRPAD;	/* internal pad representation */
+		*ctx->wmbc->p = CHRPAD;	/* internal pad representation */
 		(*numpad)++;
 	}
 
-	wmbc->p++; /* TODO: temporary; see above */
+	ctx->wmbc->p++; /* TODO: temporary; see above */
 }
 
 /**
@@ -330,282 +355,366 @@ winmsg_esc_ex(PadOrTrunc, int *numpad, int *lastpad, int padlen)
  * The first character of SRC is assumed to be (unverified) the opening brace
  * of the sequence.
  */
-winmsg_esc(Rend)
+static void
+winmsg_esc_rend(WinMsgParseCtx *ctx)
 {
-	char rbuf[RENDBUF_SIZE];
-	uint8_t i;
+	char     rbuf[RENDBUF_SIZE];
+	uint8_t  i;
 	uint64_t r;
 
-	(*src)++;
-	for (i = 0; i < (RENDBUF_SIZE-1); i++) {
-		char c = (*src)[i];
+	(*ctx->src)++;
+	for (i = 0; i < (RENDBUF_SIZE - 1); i++) {
+		char c = (*ctx->src)[i];
 		if (c && c != WINESC_REND_END)
 			rbuf[i] = c;
 		else
 			break;
 	}
 
-	if (((*src)[i] == WINESC_REND_END) && (wmbc->buf->numrend < MAX_WINMSG_REND)) {
+	if (((*ctx->src)[i] == WINESC_REND_END) && (ctx->wmbc->buf->numrend < MAX_WINMSG_REND)) {
 		r = 0;
 		rbuf[i] = '\0';
 		if (i != 1 || rbuf[0] != WINESC_REND_POP)
 			r = ParseAttrColor(rbuf, 0);
-		AddWinMsgRend(wmbc->buf, wmbc->p, r);
+		AddWinMsgRend(ctx->wmbc->buf, ctx->wmbc->p, r);
 	}
-	*src += i;
+	*ctx->src += i;
 }
 
-winmsg_esc(SessName)
+
+static void
+winmsg_esc_sess_name(WinMsgParseCtx *ctx)
 {
 	char *session_name = strchr(SocketName, '.') + 1;
 
-	if (*wmbc_strcpy(wmbc, session_name))
-		wmc_set(cond);
+	if (*wmbc_strcpy(ctx->wmbc, session_name))
+		wmc_set(ctx->cond);
 }
 
-winmsg_esc_ex(TruncPos, uint8_t perc, bool ellip)
+
+static void
+winmsg_esc_trunc_pos(WinMsgParseCtx *ctx)
 {
 	/* TODO: encapsulate */
-	wmbc->trunc.pos = wmbc_offset(wmbc);
-	wmbc->trunc.perc = perc;
-	wmbc->trunc.ellip = ellip;
+	ctx->wmbc->trunc.pos   = wmbc_offset(ctx->wmbc);
+	ctx->wmbc->trunc.perc  = (ctx->esc->num > 100) ? 100 : ctx->esc->num;
+	ctx->wmbc->trunc.ellip = ctx->esc->flags.lng;
 }
 
-winmsg_esc_ex(WinNames, const bool hide_cur, Window *win)
+
+static void
+winmsg_esc_win_names(WinMsgParseCtx *ctx)
 {
 	Window *oldfore = NULL;
-	size_t max = wmbc_bytesleft(wmbc);
+	size_t  max     = wmbc_bytesleft(ctx->wmbc);
 
 	if (display) {
 		oldfore = D_fore;
-		D_fore = win;
+		D_fore = ctx->win;
 	}
 
 	/* TODO: no need to enforce a limit here */
-	AddWindows(wmbc, max - 1,
-		hide_cur
-			| (esc->flags.lng ? 0 : 2)
-			| (esc->flags.plus ? 4 : 0)
-			| (esc->flags.minus ? 8 : 0),
-		win ? win->w_number : -1);
+	AddWindows(ctx->wmbc, max - 1,
+		ctx->hide_cur
+			| (ctx->esc->flags.lng   ? 0 : 2)
+			| (ctx->esc->flags.plus  ? 4 : 0)
+			| (ctx->esc->flags.minus ? 8 : 0),
+		ctx->win ? ctx->win->w_number : -1);
 
 	if (display)
 		D_fore = oldfore;
 
-	if (*wmbc->p)
-		wmc_set(cond);
+	if (*ctx->wmbc->p)
+		wmc_set(ctx->cond);
 
-	wmbc_fastfw0(wmbc);
+	wmbc_fastfw0(ctx->wmbc);
 }
 
-winmsg_esc_ex(WinArgv, Window *win)
+
+static void
+winmsg_esc_win_names_nocur(WinMsgParseCtx *ctx)
 {
-	if (!win || !win->w_cmdargs[0])
+	ctx->hide_cur = true;
+	winmsg_esc_win_names(ctx);
+	ctx->hide_cur = false;
+}
+
+static void
+winmsg_esc_win_argv(WinMsgParseCtx *ctx)
+{
+	if (!ctx->win || !ctx->win->w_cmdargs[0])
 		return;
 
-	wmbc_printf(wmbc, "%s", win->w_cmdargs[0]);
-	wmbc_fastfw0(wmbc);
+	wmbc_printf(ctx->wmbc, "%s", ctx->win->w_cmdargs[0]);
+	wmbc_fastfw0(ctx->wmbc);
 
-	if (**src == WINESC_CMD_ARGS) {
-		for (int i = 1; win->w_cmdargs[i]; i++) {
-			wmbc_printf(wmbc, " %s", win->w_cmdargs[i]);
-			wmbc_fastfw0(wmbc);
+	if (**ctx->src == WINESC_CMD_ARGS) {
+		for (int i = 1; ctx->win->w_cmdargs[i]; i++) {
+			wmbc_printf(ctx->wmbc, " %s", ctx->win->w_cmdargs[i]);
+			wmbc_fastfw0(ctx->wmbc);
 		}
 	}
 }
 
 static void
-__WinMsgEscEsc_YEAR(WinMsgBufContext *wmbc, struct tm *tm)
+winmsg_esc_year_full(WinMsgParseCtx *ctx)
 {
-	wmbc_printf(wmbc, "%04d", tm->tm_year + 1900);
+	wmbc_printf(ctx->wmbc, "%04d", ctx->tm->tm_year + 1900);
 }
 
 static void
-__WinMsgEscEsc_year(WinMsgBufContext *wmbc, struct tm *tm)
+winmsg_esc_year_short(WinMsgParseCtx *ctx)
 {
-            wmbc_printf(wmbc, "%02d", tm->tm_year % 100);
+	wmbc_printf(ctx->wmbc, "%02d", ctx->tm->tm_year % 100);
 }
 
+
 static void
-__WinMsgEscEsc_MONTH(WinMsgBufContext *wmbc, struct tm *tm)
+winmsg_esc_month_name(WinMsgParseCtx *ctx)
 {
 #ifdef USE_LOCALE
-            strftime(wmbc, l, (longflg ? "%B" : "%b"), tm);
+	strftime(ctx->wmbc, l, (longflg ? "%B" : "%b"), ctx->tm);
 #else
-            wmbc_printf(wmbc, "%3.3s", months + 3 * tm->tm_mon);
+	wmbc_printf(ctx->wmbc, "%3.3s", months + 3 * ctx->tm->tm_mon);
 #endif
 }
 
-static void
-__WinMsgEscEsc_month(WinMsgBufContext *wmbc, struct tm *tm)
-{
-            wmbc_printf(wmbc, "%02d", tm->tm_mon + 1);
-}
 
 static void
-__WinMsgEscEsc_DAY(WinMsgBufContext *wmbc, struct tm *tm)
+winmsg_esc_month_num(WinMsgParseCtx *ctx)
+{
+	wmbc_printf(ctx->wmbc, "%02d", ctx->tm->tm_mon + 1);
+}
+
+
+static void
+winmsg_esc_day_name(WinMsgParseCtx *ctx)
 {
 #ifdef USE_LOCALE
-            strftime(wmbc, l, (longflg ? "%A" : "%a"), tm);
+	strftime(ctx->wmbc, l, (longflg ? "%A" : "%a"), ctx->tm);
 #else
-            wmbc_printf(wmbc, "%3.3s", days + 3 * tm->tm_wday);
+	wmbc_printf(ctx->wmbc, "%3.3s", days + 3 * ctx->tm->tm_wday);
 #endif
 }
 
-static void
-__WinMsgEscEsc_day(WinMsgBufContext *wmbc, struct tm *tm)
-{
-            wmbc_printf(wmbc, "%02d", tm->tm_mday % 100);
-}
 
 static void
-__WinMsgEscEsc_HOUR(WinMsgBufContext *wmbc, struct tm *tm)
+winmsg_esc_day_num(WinMsgParseCtx *ctx)
 {
-            wmbc_printf(wmbc, tm->tm_hour >= 12 ? "PM" : "AM");
-}
-
-static void
-__WinMsgEscEsc_hour(WinMsgBufContext *wmbc, struct tm *tm)
-{
-            wmbc_printf(wmbc, tm->tm_hour >= 12 ? "pm" : "am");
+	wmbc_printf(ctx->wmbc, "%02d", ctx->tm->tm_mday % 100);
 }
 
 
 static void
-__WinMsgEscEsc_TIME(WinMsgBufContext *wmbc, struct tm *tm, WinMsgEsc esc)
+winmsg_esc_ampm_upper(WinMsgParseCtx *ctx)
 {
-            wmbc_printf(wmbc, esc.flags.zero ? "%02d:%02d" : "%2d:%02d", (tm->tm_hour + 11) % 12 + 1, tm->tm_min);
+	wmbc_printf(ctx->wmbc, ctx->tm->tm_hour >= 12 ? "PM" : "AM");
 }
+
 
 static void
-__WinMsgEscEsc_time(WinMsgBufContext *wmbc, struct tm *tm, WinMsgEsc esc)
+winmsg_esc_ampm_lower(WinMsgParseCtx *ctx)
 {
-            wmbc_printf(wmbc, esc.flags.zero ? "%02d:%02d" : "%2d:%02d", tm->tm_hour, tm->tm_min);
+	wmbc_printf(ctx->wmbc, ctx->tm->tm_hour >= 12 ? "pm" : "am");
 }
 
-winmsg_esc_ex(WinNum, Window *win)
+
+static void
+winmsg_esc_time_12h(WinMsgParseCtx *ctx)
 {
-	if (esc->num == 0)
-		esc->num = 1;
-
-	if (!win) {
-		wmbc_printf(wmbc, "%*s", esc->num, esc->num > 1 ? "--" : "-");
-	} else {
-		wmbc_printf(wmbc, "%*d", esc->num, win->w_number);
-	}
-
-	wmc_set(cond);
+	wmbc_printf(ctx->wmbc, ctx->esc->flags.zero ? "%02d:%02d" : "%2d:%02d",
+	            (ctx->tm->tm_hour + 11) % 12 + 1, ctx->tm->tm_min);
+	if (!*ctx->tick || *ctx->tick > 60)
+		*ctx->tick = 60;
 }
 
-winmsg_esc_ex(WinCount, Window *win)
-{
-	if (esc->num == 0)
-		esc->num = 1;
 
-	if (!win) {
-		wmbc_printf(wmbc, "%*s", esc->num, esc->num > 1 ? "--" : "-");
+static void
+winmsg_esc_time_24h(WinMsgParseCtx *ctx)
+{
+	wmbc_printf(ctx->wmbc, ctx->esc->flags.zero ? "%02d:%02d" : "%2d:%02d",
+	            ctx->tm->tm_hour, ctx->tm->tm_min);
+	if (!*ctx->tick || *ctx->tick > 60)
+		*ctx->tick = 60;
+}
+
+
+static void
+winmsg_esc_win_num(WinMsgParseCtx *ctx)
+{
+	if (ctx->esc->num == 0)
+		ctx->esc->num = 1;
+
+	if (!ctx->win)
+		wmbc_printf(ctx->wmbc, "%*s", ctx->esc->num, ctx->esc->num > 1 ? "--" : "-");
+	else
+		wmbc_printf(ctx->wmbc, "%*d", ctx->esc->num, ctx->win->w_number);
+
+	wmc_set(ctx->cond);
+}
+
+
+static void
+winmsg_esc_win_count(WinMsgParseCtx *ctx)
+{
+	if (ctx->esc->num == 0)
+		ctx->esc->num = 1;
+
+	if (!ctx->win) {
+		wmbc_printf(ctx->wmbc, "%*s", ctx->esc->num, ctx->esc->num > 1 ? "--" : "-");
 	} else {
 		int count = 0;
 
-		for (Window *w = win; w; w = w->w_prev_mru) {
-			if (esc->flags.minus) {
-				if (w->w_group == win->w_group && w->w_type != W_TYPE_GROUP) {
+		for (Window *w = ctx->win; w; w = w->w_prev_mru) {
+			if (ctx->esc->flags.minus) {
+				if (w->w_group == ctx->win->w_group && w->w_type != W_TYPE_GROUP) {
 					count++;
 				}
 			} else {
 				count++;
 			}
 		}
-
-		wmbc_printf(wmbc, "%*d", esc->num, count);
+		wmbc_printf(ctx->wmbc, "%*d", ctx->esc->num, count);
 	}
-
-	wmc_set(cond);
+	wmc_set(ctx->cond);
 }
 
-winmsg_esc_ex(WinLogName, Window *win)
-{
-	if (win && win->w_log && win->w_log->fp)
-		wmbc_printf(wmbc, "%s", win->w_log->name);
 
+static void
+winmsg_esc_win_log_name(WinMsgParseCtx *ctx)
+{
+	if (ctx->win && ctx->win->w_log && ctx->win->w_log->fp)
+		wmbc_printf(ctx->wmbc, "%s", ctx->win->w_log->name);
 }
 
-winmsg_esc_ex(WinTty, Window *win)
-{
-	if (win && win->w_tty[0])
-		wmbc_printf(wmbc, "%s", win->w_tty);
 
+static void
+winmsg_esc_win_tty(WinMsgParseCtx *ctx)
+{
+	if (ctx->win && ctx->win->w_tty[0])
+		wmbc_printf(ctx->wmbc, "%s", ctx->win->w_tty);
 }
 
-winmsg_esc_ex(WinCaret, Window *win)
+
+static void
+winmsg_esc_win_caret(WinMsgParseCtx *ctx)
 {
-	if (win && win->w_tty[0])
-		wmbc_printf(wmbc, "^");
+	if (ctx->win && ctx->win->w_tty[0])
+		wmbc_printf(ctx->wmbc, "^");
 }
 
-winmsg_esc_ex(WinSize, Window *win)
+
+static void
+winmsg_esc_win_size(WinMsgParseCtx *ctx)
 {
-	if (!win)
-		wmbc_printf(wmbc, "--x--");
+	if (!ctx->win)
+		wmbc_printf(ctx->wmbc, "--x--");
 	else
-		wmbc_printf(wmbc, "%dx%d", win->w_width, win->w_height);
+		wmbc_printf(ctx->wmbc, "%dx%d", ctx->win->w_width, ctx->win->w_height);
 }
 
-winmsg_esc_ex(WinTitle, Window *win)
+
+static void
+winmsg_esc_win_title(WinMsgParseCtx *ctx)
 {
-	if (!win)
+	if (!ctx->win)
 		return;
 
-	if (*wmbc_strcpy(wmbc, win->w_title))
-		wmc_set(cond);
+	if (*wmbc_strcpy(ctx->wmbc, ctx->win->w_title))
+		wmc_set(ctx->cond);
 }
 
-winmsg_esc_ex(WinGroup, Window *win)
+
+static void
+winmsg_esc_win_group(WinMsgParseCtx *ctx)
 {
-	if (!win || !win->w_group)
+	if (!ctx->win || !ctx->win->w_group)
 		return;
 
-	if (*wmbc_strcpy(wmbc, win->w_group->w_title))
-		wmc_set(cond);
-
+	if (*wmbc_strcpy(ctx->wmbc, ctx->win->w_group->w_title))
+		wmc_set(ctx->cond);
 }
 
-winmsg_esc_ex(Cond, int *condrend)
+
+static void
+winmsg_esc_cond(WinMsgParseCtx *ctx)
 {
-	if (wmc_is_active(cond)) {
+	if (wmc_is_active(ctx->cond)) {
 		bool chg;
-		wmbc->p = wmbc->buf->buf + wmc_end(cond, wmbc_offset(wmbc), &chg);
+		ctx->wmbc->p = ctx->wmbc->buf->buf + wmc_end(ctx->cond, wmbc_offset(ctx->wmbc), &chg);
 
 		if (chg)
-			wmbc->buf->numrend = *condrend;
+			ctx->wmbc->buf->numrend = *ctx->qmnumrend;
 
-		wmc_deinit(cond);
+		wmc_deinit(ctx->cond);
 		return;
 	}
-
-	wmc_init(cond, wmbc_offset(wmbc));
-	*condrend = wmbc->buf->numrend;
+	wmc_init(ctx->cond, wmbc_offset(ctx->wmbc));
+	*ctx->qmnumrend = ctx->wmbc->buf->numrend;
 }
 
-winmsg_esc_ex(CondElse, int *condrend)
+
+static void
+winmsg_esc_cond_else(WinMsgParseCtx *ctx)
 {
-	if (wmc_is_active(cond)) {
+	if (wmc_is_active(ctx->cond)) {
 		bool chg;
-		wmbc->p = wmbc->buf->buf + wmc_else(cond, wmbc_offset(wmbc), &chg);
+		ctx->wmbc->p = ctx->wmbc->buf->buf + wmc_else(ctx->cond, wmbc_offset(ctx->wmbc), &chg);
 
 		/* if the true branch was discarded, restore to previous rendition
 		 * state; otherwise, we're keeping it, so update the rendition state */
 		if (chg)
-			wmbc->buf->numrend = *condrend;
+			ctx->wmbc->buf->numrend = *ctx->qmnumrend;
 		else
-			*condrend = wmbc->buf->numrend;
+			*ctx->qmnumrend = ctx->wmbc->buf->numrend;
 	}
 }
 
 
-/* TODO: this is temporary until refactoring is complete and this code need not
- * be abstracted */
-static void _MakeWinMsgEvRec(WinMsgBufContext *wmbc, WinMsgCond *cond, char *str,
+static const winmsg_esc_handler_t
+winmsg_esc_handlers[256] = {
+	[WINESC_TIME]            = winmsg_esc_time_12h,
+	[WINESC_time]            = winmsg_esc_time_24h,
+	[WINESC_HOUR]            = winmsg_esc_ampm_upper,
+	[WINESC_hour]            = winmsg_esc_ampm_lower,
+	[WINESC_DAY]             = winmsg_esc_day_name,
+	[WINESC_day]             = winmsg_esc_day_num,
+	[WINESC_MONTH]           = winmsg_esc_month_name,
+	[WINESC_month]           = winmsg_esc_month_num,
+	[WINESC_YEAR]            = winmsg_esc_year_full,
+	[WINESC_year]            = winmsg_esc_year_short,
+	[WINESC_COND]            = winmsg_esc_cond,
+	[WINESC_COND_ELSE]       = winmsg_esc_cond_else,
+	[WINESC_HSTATUS]         = winmsg_esc_hstatus,
+	[WINESC_BACKTICK]        = winmsg_esc_backtick,
+	[WINESC_CMD]             = winmsg_esc_win_argv,
+	[WINESC_CMD_ARGS]        = winmsg_esc_win_argv,
+	[WINESC_WIN_NAMES]       = winmsg_esc_win_names,
+	[WINESC_WIN_NAMES_NOCUR] = winmsg_esc_win_names_nocur,
+	[WINESC_WFLAGS]          = winmsg_esc_wflags,
+	[WINESC_WIN_TITLE]       = winmsg_esc_win_title,
+	[WINESC_WIN_GROUP]       = winmsg_esc_win_group,
+	[WINESC_REND_START]      = winmsg_esc_rend,
+	[WINESC_HOST]            = winmsg_esc_host_name,
+	[WINESC_SESS_NAME]       = winmsg_esc_sess_name,
+	[WINESC_PID]             = winmsg_esc_pid,
+	[WINESC_FOCUS]           = winmsg_esc_focus,
+	[WINESC_COPY_MODE]       = winmsg_esc_copy_mode,
+	[WINESC_ESC_SEEN]        = winmsg_esc_esc_seen,
+	[WINESC_TRUNC_POS]       = winmsg_esc_trunc_pos,
+	[WINESC_PAD]             = winmsg_esc_pad_or_trunc,
+	[WINESC_TRUNC]           = winmsg_esc_pad_or_trunc,
+	[WINESC_WIN_SIZE]        = winmsg_esc_win_size,
+	[WINESC_WIN_NUM]         = winmsg_esc_win_num,
+	[WINESC_WIN_COUNT]       = winmsg_esc_win_count,
+	[WINESC_WIN_LOGNAME]     = winmsg_esc_win_log_name,
+	[WINESC_WIN_TTY]         = winmsg_esc_win_tty,
+	[WINESC_WIN_CARET]       = winmsg_esc_win_caret,
+};
+
+
+static void
+_MakeWinMsgEvRec(WinMsgBufContext *wmbc, WinMsgCond *cond, char *str,
                              Window *win, int *tick, int rec)
 {
 	int oldtick = *tick;
@@ -627,7 +736,8 @@ static void _MakeWinMsgEvRec(WinMsgBufContext *wmbc, WinMsgCond *cond, char *str
 }
 
 /* TODO: const char *str for safety and reassurance */
-char *MakeWinMsgEv(WinMsgBuf *winmsg, char *str, Window *win,
+char *
+MakeWinMsgEv(WinMsgBuf *winmsg, char *str, Window *win,
                    int chesc, int padlen, Event *ev, int rec)
 {
 	static int tick;
@@ -676,7 +786,27 @@ char *MakeWinMsgEv(WinMsgBuf *winmsg, char *str, Window *win,
 
 	tick = 0;
 	gettimeofday(&now, NULL);
-	for (char *s = str; *s; s++) {
+
+	char *s = str;
+	WinMsgParseCtx ctx = {
+		.esc       = &esc,
+		.src       = &s,
+		.wmbc      = wmbc,
+		.cond      = cond,
+		.win       = win,
+		.ev        = ev,
+		.tm        = tm,
+		.now       = &now,
+		.tick      = &tick,
+		.qmnumrend = &qmnumrend,
+		.numpad    = &numpad,
+		.lastpad   = &lastpad,
+		.padlen    = padlen,
+		.rec       = rec,
+		.hide_cur  = false,
+	};
+
+	for (; *s; s++) {
 		if (*s != chesc) {
 			if ((chesc == '%') && (*s == '^')) {
 				s++;
@@ -692,134 +822,25 @@ char *MakeWinMsgEv(WinMsgBuf *winmsg, char *str, Window *win,
 			continue;
 
 		/* initialize escape */
-		if ((esc.flags.plus = (*s == '+')) != 0)
+		if ((esc.flags.plus  = (*s == '+')) != 0)
 			s++;
 		if ((esc.flags.minus = (*s == '-')) != 0)
 			s++;
-		if ((esc.flags.zero = (*s == '0')) != 0)
+		if ((esc.flags.zero  = (*s == '0')) != 0)
 			s++;
+
 		esc.num = 0;
 		while (*s >= '0' && *s <= '9')
 			esc.num = esc.num * 10 + (*s++ - '0');
 		if ((esc.flags.lng = (*s == 'L')) != 0)
 			s++;
 
-	        if (!tick || tick > 3600)
-		        tick = 3600;
+		if (!tick || tick > 3600)
+			tick = 3600;
 
-		switch (*s) {
-		case WINESC_TIME:
-			__WinMsgEscEsc_TIME(wmbc, tm, esc);
-			if (!tick || tick > 60)
-				tick = 60;
-			break;
-		case WINESC_time:
-			__WinMsgEscEsc_time(wmbc, tm, esc);
-			if (!tick || tick > 60)
-				tick = 60;
-			break;
-		case WINESC_HOUR:
-			__WinMsgEscEsc_HOUR(wmbc, tm);
-			break;
-		case WINESC_hour:
-			__WinMsgEscEsc_hour(wmbc, tm);
-			break;
-		case WINESC_DAY:
-			__WinMsgEscEsc_DAY(wmbc, tm);
-			break;
-		case WINESC_day:
-			__WinMsgEscEsc_day(wmbc, tm);
-			break;
-		case WINESC_MONTH:
-			__WinMsgEscEsc_MONTH(wmbc, tm);
-			break;
-		case WINESC_month:
-			__WinMsgEscEsc_month(wmbc, tm);
-			break;
-		case WINESC_YEAR:
-			__WinMsgEscEsc_YEAR(wmbc, tm);
-			break;
-		case WINESC_year:
-			__WinMsgEscEsc_year(wmbc, tm);
-			break;
-		case WINESC_COND:
-			WinMsgDoEscEx(Cond, &qmnumrend);
-			break;
-		case WINESC_COND_ELSE:
-			WinMsgDoEscEx(CondElse, &qmnumrend);
-			break;
-		case WINESC_HSTATUS:
-			WinMsgDoEscEx(Hstatus, win, &tick, rec);
-			break;
-		case WINESC_BACKTICK:
-			WinMsgDoEscEx(Backtick, esc.num, win, &tick, &now, rec);
-			break;
-		case WINESC_CMD:
-		case WINESC_CMD_ARGS:
-			WinMsgDoEscEx(WinArgv, win);
-			break;
-		case WINESC_WIN_NAMES:
-		case WINESC_WIN_NAMES_NOCUR:
-			WinMsgDoEscEx(WinNames, (*s == WINESC_WIN_NAMES_NOCUR), win);
-			break;
-		case WINESC_WFLAGS:
-			WinMsgDoEscEx(Wflags, win);
-			break;
-		case WINESC_WIN_TITLE:
-			WinMsgDoEscEx(WinTitle, win);
-			break;
-		case WINESC_WIN_GROUP:
-			WinMsgDoEscEx(WinGroup, win);
-			break;
-		case WINESC_REND_START:
-			WinMsgDoEsc(Rend);
-			break;
-		case WINESC_HOST:
-			WinMsgDoEsc(HostName);
-			break;
-		case WINESC_SESS_NAME:
-			WinMsgDoEsc(SessName);
-			break;
-		case WINESC_PID:
-			WinMsgDoEsc(Pid);
-			break;
-		case WINESC_FOCUS:
-			WinMsgDoEscEx(Focus, win, ev);
-			break;
-		case WINESC_COPY_MODE:
-			WinMsgDoEscEx(CopyMode, ev);
-			break;
-		case WINESC_ESC_SEEN:
-			WinMsgDoEsc(EscSeen);
-			break;
-		case WINESC_TRUNC_POS:
-			WinMsgDoEscEx(TruncPos,
-				((esc.num > 100) ? 100 : esc.num),
-				esc.flags.lng);
-			break;
-		case WINESC_PAD:
-		case WINESC_TRUNC:
-			WinMsgDoEscEx(PadOrTrunc, &numpad, &lastpad, padlen);
-			break;
-		case WINESC_WIN_SIZE:
-			WinMsgDoEscEx(WinSize, win);
-			break;
-		case WINESC_WIN_NUM:
-			WinMsgDoEscEx(WinNum, win);
-			break;
-		case WINESC_WIN_COUNT:
-			WinMsgDoEscEx(WinCount, win);
-			break;
-		case WINESC_WIN_LOGNAME:
-			WinMsgDoEscEx(WinLogName, win);
-			break;
-		case WINESC_WIN_TTY:
-			WinMsgDoEscEx(WinTty, win);
-			break;
-		case WINESC_WIN_CARET:
-			WinMsgDoEscEx(WinCaret, win);
-			break;
-		}
+		winmsg_esc_handler_t handler = winmsg_esc_handlers[(unsigned char)*s];
+		if (handler)
+			handler(&ctx);
 	}
 	if (wmc_is_active(cond) && !wmc_is_set(cond))
 		wmbc->p = wmbc->buf->buf + wmc_end(cond, wmbc_offset(wmbc), NULL) + 1;
@@ -842,18 +863,21 @@ char *MakeWinMsgEv(WinMsgBuf *winmsg, char *str, Window *win,
 			now.tv_sec += tick - (now.tv_sec % tick);
 		ev->timeout = (now.tv_sec * 1000 + now.tv_usec / 1000);
 	}
-
 	free(cond);
 	wmbc_free(wmbc);
 	return winmsg->buf;
 }
 
-char *MakeWinMsg(char *s, Window *win, int esc)
+
+char *
+MakeWinMsg(char *s, Window *win, int esc)
 {
 	return MakeWinMsgEv(NULL, s, win, esc, 0, NULL, 0);
 }
 
-static int WindowChangedCheck(char *s, WinMsgEscapeChar what, int *hp)
+
+static int
+WindowChangedCheck(char *s, WinMsgEscapeChar what, int *hp)
 {
 	int h = 0;
 	int l;
@@ -881,7 +905,9 @@ static int WindowChangedCheck(char *s, WinMsgEscapeChar what, int *hp)
 	return *s ? 1 : 0;
 }
 
-void WindowChanged(Window *win, WinMsgEscapeChar what)
+
+void
+WindowChanged(Window *win, WinMsgEscapeChar what)
 {
 	int inwstr, inhstr, inlstr;
 	int inwstrh = 0, inhstrh = 0, inlstrh = 0;
@@ -943,8 +969,10 @@ void WindowChanged(Window *win, WinMsgEscapeChar what)
 		inhstr |= inhstrh;
 		inlstr |= inlstrh;
 	}
+
 	if (!inwstr && !inhstr && !inlstr)
 		return;
+
 	for (display = displays; display; display = display->d_next) {
 		got = 0;
 		ox = D_x;
@@ -965,6 +993,7 @@ void WindowChanged(Window *win, WinMsgEscapeChar what)
 				}
 			}
 		}
+
 		if (got && inhstr && win == D_fore)
 			RefreshHStatus();
 		if (ox != -1 && oy != -1)

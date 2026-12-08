@@ -46,14 +46,26 @@
 #include <unistd.h>
 #include <signal.h>
 
+#include <stdlib.h>
+#include <time.h>
+
 #if ENABLE_PAM
   #include <security/pam_appl.h>
 #else
-  #ifdef _PWD_H_
-    #include <pwd.h>
+  /*
+   * pwd.h is already included above, so _PWD_H/_PWD_H_ cannot be used to
+   * choose the password database. Select it explicitly instead.
+   */
+  #if defined(__OpenBSD__)
+    #define SCREEN_PW_BSD 1		/* getpwnam_shadow() */
   #else
     #include <shadow.h>
-  #endif /* PWD_H */
+    #if defined(__has_include)
+      #if __has_include(<crypt.h>)
+        #include <crypt.h>
+      #endif
+    #endif
+  #endif
 #endif
 
 #include "screen.h"
@@ -93,8 +105,14 @@ static bool CheckPassword(const char *password);
 static void PasswordProcessInput(char *, size_t);
 
 static void KillUnpriv(pid_t pid, int sig) {
-       UserContext();
-       UserReturn(kill(pid, sig));
+	/* same pattern as CheckPid(): only the user-context branch may UserReturn() */
+	if (eff_uid == real_uid) {
+		(void)kill(pid, sig);
+		return;
+	}
+	if (UserContext() > 0)
+		UserReturn(kill(pid, sig));
+	(void)UserStatus();
 }
 
 #define SOCKMODE (S_IWRITE | S_IREAD | (displays ? S_IEXEC : 0) | (multi ? 1 : 0))
@@ -695,7 +713,8 @@ static int CreateTempDisplay(Message *m, int recvfd, Window *win)
 				int unused_result = write(i, "Access to session denied.\n", 26);
 				(void)unused_result; /* unused */
 				close(i);
-				Kill(pid, SIG_BYE);
+				/* never signal a client-supplied pid with elevated rights */
+				KillUnpriv(pid, SIG_BYE);
 				Msg(0, "Attach: access denied for user %s.", user);
 				return -1;
 			}
@@ -1190,49 +1209,69 @@ static void AskPassword(Message *m)
 #else                                   /* Linux, BSD, etc. */
 # define PAM_MSG_CONST const
 #endif
+/*
+ * PAM conversation: answer every password prompt with the password passed
+ * in 'data' (a NUL-terminated string owned by the caller). Return one
+ * response per message, as the PAM API requires.
+ */
 static int screen_conv(int num_msg, PAM_MSG_CONST struct pam_message **msg,
 		struct pam_response **resp, void *data)
 {
-	(void)num_msg;	/* unused */
-	(void)msg;	/* unused */
+	const char *password = data;
+	struct pam_response *reply;
+	int i;
 
-	*resp = (struct pam_response *)data;
+	if (num_msg <= 0 || !password)
+		return PAM_CONV_ERR;
+
+	reply = calloc((size_t)num_msg, sizeof(*reply));
+	if (!reply)
+		return PAM_BUF_ERR;
+
+	for (i = 0; i < num_msg; i++) {
+		if (msg[i]->msg_style == PAM_PROMPT_ECHO_OFF ||
+		    msg[i]->msg_style == PAM_PROMPT_ECHO_ON) {
+			reply[i].resp = strdup(password);
+			if (!reply[i].resp) {
+				while (i-- > 0)
+					free(reply[i].resp);
+				free(reply);
+				return PAM_BUF_ERR;
+			}
+		}
+		reply[i].resp_retcode = 0;
+	}
+	*resp = reply;	/* freed by libpam */
 	return PAM_SUCCESS;
 }
 
 static bool CheckPassword(const char *password) {
 	bool ret = false;
-
-	struct pam_response *reply;
-
 	pam_handle_t *pamh = NULL;
 	struct pam_conv pamc;
 	int pam_ret;
-	char *tty_name;
+	const char *tty_name;
 
-	reply = (struct pam_response *)malloc(sizeof(struct pam_response));  
-
-	reply[0].resp = strdup(password);  
-	reply[0].resp_retcode = 0;  
-
-	pamc.conv = &screen_conv; 
-	pamc.appdata_ptr = (void *)reply;
-	pam_ret= pam_start("screen", ppp->pw_name, &pamc, &pamh);
-	if (pam_ret!= PAM_SUCCESS) {
+	/* the conversation function only borrows 'password'; nothing to free */
+	pamc.conv = &screen_conv;
+	pamc.appdata_ptr = (void *)password;
+	pam_ret = pam_start("screen", ppp->pw_name, &pamc, &pamh);
+	if (pam_ret != PAM_SUCCESS)
 		return false;
-	}
 
-	if (strncmp(attach_tty, "/dev/", 5) == 0) {
+	if (strncmp(attach_tty, "/dev/", 5) == 0)
 		tty_name = attach_tty + 5;
-	} else {
+	else
 		tty_name = attach_tty;
-	}
 	pam_ret = pam_set_item(pamh, PAM_TTY, tty_name);
 	if (pam_ret != PAM_SUCCESS) {
+		pam_end(pamh, pam_ret);	/* do not leak the handle :) */
 		return false;
 	}
 
 	pam_ret = pam_authenticate(pamh, 0);
+	if (pam_ret == PAM_SUCCESS)	/* also check expired/locked accounts */
+		pam_ret = pam_acct_mgmt(pamh, 0);
 	pam_end(pamh, pam_ret);
 
 	if (pam_ret == PAM_MAXTRIES) {
@@ -1250,11 +1289,24 @@ static bool CheckPassword(const char *password) {
 
 #else /* ENABLE_PAM */
 
+/* Compare two strings without leaking the position of the first difference. */
+static bool ConstTimeEqual(const char *a, const char *b)
+{
+	size_t la = strlen(a), lb = strlen(b), i;
+	unsigned char diff = (unsigned char)(la != lb);
+
+	for (i = 0; i < lb; i++)
+		diff |= (unsigned char)(a[i < la ? i : 0] ^ b[i]);
+	return diff == 0;
+}
+
 static bool CheckPassword(const char *password) {
 	bool ret = false;
-	char *passwd = 0;
+	char hash[256];
+	char *passwd;
+	const char *stored;
 
-#ifndef _PWD_H
+#ifdef SCREEN_PW_BSD
 	struct passwd *p;
 #else
 	struct spwd *p;
@@ -1266,28 +1318,39 @@ static bool CheckPassword(const char *password) {
 	if (seteuid(0) || setegid(0))
 		Panic(0, "\r\ncan't get root uid/gid\r\n");
 
-#ifndef _PWD_H
+#ifdef SCREEN_PW_BSD
 	p = getpwnam_shadow(ppp->pw_name);
+	stored = p ? p->pw_passwd : NULL;
 #else
 	p = getspnam(ppp->pw_name);
+	stored = p ? p->sp_pwdp : NULL;
 #endif
-	if (p == NULL)
-		return false;
+	/* copy the hash while still privileged: p points to static storage */
+	if (stored && strlen(stored) < sizeof(hash))
+		strcpy(hash, stored);
+	else
+		stored = NULL;
+#ifndef SCREEN_PW_BSD
+	/* sp_expire is in days since the epoch, -1 means "never" */
+	if (p && p->sp_expire >= 0 && (long)p->sp_expire <= (long)(time(NULL) / 86400))
+		stored = NULL;
+#endif
 
-	if (seteuid(uid) || setegid(gid))
+	if (setegid(gid) || seteuid(uid))
 		Panic(0, "\r\ncan't restore uid/gid\r\n");
 
 	if (p == NULL) {
 		AddStr("\r\ncan't open passwd file\r\n");
 		return false;
 	}
-#ifndef _PWD_H
-	passwd = crypt(password, p->pw_passwd);
-	ret    = (strcmp(passwd, p->pw_passwd) == 0);
-#else
-	passwd = crypt(password, p->sp_pwdp);
-	ret = (strcmp(passwd, p->sp_pwdp) == 0);
-#endif
+	/* empty, locked ('!', '*') or expired accounts never match */
+	if (stored == NULL || hash[0] == '\0' || hash[0] == '!' || hash[0] == '*')
+		return false;
+
+	passwd = crypt(password, hash);
+	if (passwd == NULL)	/* crypt() failed: unsupported/invalid hash */
+		return false;
+	ret = ConstTimeEqual(passwd, hash);
 	return ret;
 }
 #endif /* ENABLE_PAM */
@@ -1402,6 +1465,8 @@ static void DoCommandMsg(Message *mp)
 	}
 	if (fc != fullcmd)
 		*--fc = 0;
+	else
+		*fc = '\0';	/* nargs == 0: do not hand uninitialised stack to Parse() */
 	if (Parse(fullcmd, ARRAY_SIZE(fullcmd), args, argl) <= 0) {
 		queryflag = -1;
 		return;

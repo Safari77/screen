@@ -183,6 +183,7 @@ int       af;
 #include "encoding.h"
 #include "help.h"
 #include "misc.h"
+#include "nethack.h"
 #include "process.h"
 #include "socket.h"
 #include "termcap.h"
@@ -375,7 +376,7 @@ int main(int argc, char **argv)
 
 	av0 = *argv;
 	/* if this is a login screen, assume -RR */
-	if (*av0 == '-') {
+	if (av0 && *av0 == '-') {
 		rflag = 4;
 		xflag = true;
 		ShellProg = SaveStr(DefaultShell);	/* to prevent nasty circles */
@@ -651,7 +652,7 @@ int main(int argc, char **argv)
 		if (nwin_options.encoding > 0) {
 			size_t len = strlen(nwin_options.aka);
 			size_t newsz;
-			char *newbuf = malloc(3 * len);
+			char *newbuf = malloc(3 * len + 1);
 			if (!newbuf)
 				Panic(0, "%s", strnomem);
 			newsz = RecodeBuf((unsigned char *)nwin_options.aka, len,
@@ -759,6 +760,16 @@ int main(int argc, char **argv)
 		Panic(0, "Screen owner name too long - sorry.");
 	if (strlen(home) > MAXPATHLEN)
 		Panic(0, "$HOME too long - sorry.");
+
+#ifdef NETHACK
+	nethackflag = getenv("NETHACKOPTIONS") != NULL;
+	if (!nethackflag && strlen(home) < MAXPATHLEN - 20) {
+		char nethackrc[MAXPATHLEN];
+
+		snprintf(nethackrc, sizeof(nethackrc), "%s/.nethackrc", home);
+		nethackflag = access(nethackrc, F_OK) == 0;
+	}
+#endif
 
 	attach_tty = "";
 	if (!detached && !lsflag && !cmdflag && !(dflag && !mflag && !rflag && !xflag)
@@ -1503,7 +1514,7 @@ void MakeNewEnv(void)
 	NewEnv = np = malloc((unsigned)(op - environ + 7 + 1) * sizeof(char *));
 	if (!NewEnv)
 		Panic(0, "%s", strnomem);
-	sprintf(stybuf, "STY=%s", strlen(SocketName) <= MAXSTR - 5 ? SocketName : "?");
+	snprintf(stybuf, sizeof(stybuf), "STY=%s", SocketName && strlen(SocketName) <= MAXSTR - 5 ? SocketName : "?");
 	*np++ = stybuf;		/* NewEnv[0] */
 	*np++ = Term;		/* NewEnv[1] */
 	np++;			/* room for SHELL */
@@ -1524,6 +1535,7 @@ void MakeNewEnv(void)
     char *p = B;	\
     va_list ap;	\
     va_start(ap, fmt);	\
+    fmt = DoNLS(fmt);	\
     (void)vsnprintf(p, sizeof(B) - 100, fmt, ap);	\
     va_end(ap);	\
     if (err)	\
@@ -1673,8 +1685,10 @@ void PutWinMsg(char *s, int start, int max)
 			if (rendstackn > 0)
 				rend = rendstack[--rendstackn];
 		} else {
-			rendstack[rendstackn++] = rend;
-			ApplyAttrColor(r, &rend);
+			if (rendstackn < MAX_WINMSG_REND) {
+				rendstack[rendstackn++] = rend;
+				ApplyAttrColor(r, &rend);
+			}
 		}
 		SetRendition(&rend);
 	}

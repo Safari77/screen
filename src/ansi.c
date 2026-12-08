@@ -69,9 +69,9 @@ struct mchar mchar_so = { ' ', A_RV, 0, 0, 0, 0};
 
 /* Default bell/monitor/silence renditions in ParseAttrColor() encoding. */
 uint64_t renditions[NUM_RENDS] = {
-	((uint64_t)(A_US | A_BD) << 56),	/* bell: ub */
-	((uint64_t)A_BD << 56),		/* monitor: b */
-	((uint64_t)A_US << 56)		/* silence: u */
+	((uint64_t)(A_US | A_BD) << 56) | REND_KEEP_FG | REND_KEEP_BG,	/* bell: =ub */
+	((uint64_t)A_BD << 56) | REND_KEEP_FG | REND_KEEP_BG,	/* monitor: =b */
+	((uint64_t)A_US << 56) | REND_KEEP_FG | REND_KEEP_BG	/* silence: =u */
 };
 
 /* keep string_t and string_t_string in sync! */
@@ -1409,11 +1409,30 @@ static int StringEnd(Window *win)
 				   q && q[1] == '?' && q[2] == '\0');
 			break;
 		}
-		if (typ == 0 || typ == 1 || typ == 2 || typ == 11 || typ == 20 || typ == 39 || typ == 49) {
+		if (typ == 0 || typ == 1 || typ == 2 || typ == 10 || typ == 11 || typ == 12 || typ == 20 || typ == 39 || typ == 49) {
 			int typ2;
-			typ2 = typ / 10;
+			// typ2 is the position of code in osc parallel arrays  w_xtermosc and and d_xtermosc
+			switch(typ) {
+				case 0:
+				case 1:
+				case 2:
+					typ2 = 0; break;
+				case 10:
+					typ2 = 1; break;
+				case 11:
+					typ2 = 2; break;
+				case 12:
+					typ2 = 3; break;
+				case 20:
+					typ2 = 4; break;
+				case 39:
+					typ2 = 5; break;
+				case 49:
+					typ2 = 6; break;
+			}
+
 			if (strcmp(win->w_xtermosc[typ2], p)) {
-				if (typ != 11 || strcmp("?", p)) {
+				if ((typ != 10 && typ != 11 && typ != 12) || strcmp("?", p)) {
 					strncpy(win->w_xtermosc[typ2], p, ARRAY_SIZE(win->w_xtermosc[typ2]) - 1);
 					win->w_xtermosc[typ2][ARRAY_SIZE(win->w_xtermosc[typ2]) - 1] = 0;
 				}
@@ -1425,7 +1444,7 @@ static int StringEnd(Window *win)
 						SetXtermOSC(typ2, p, t);
 					if ((typ2 == 3 || typ2 == 4) && D_xtermosc[typ2])
 						Redisplay(0);
-					if (typ == 11 && !strcmp("?", p))
+					if ((typ == 10 || typ == 11 || typ == 12) && !strcmp("?", p))
 						break;
 				}
 			}

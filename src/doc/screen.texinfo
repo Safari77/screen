@@ -8,7 +8,7 @@
 @finalout
 @setchapternewpage odd
 @c %**end of header
-@set version 5.0.2
+@set version 5.0.3
 
 @direntry
 * Screen: (screen).             Full-screen window manager.
@@ -53,7 +53,7 @@ by the Foundation.
 @title GNU Screen
 @subtitle The virtual terminal manager
 @subtitle for Version @value{version}
-@subtitle Jul 2026
+@subtitle Nov 2026
 
 @page
 @vskip 0pt plus 1filll
@@ -225,11 +225,12 @@ If you want to help, send a note to screen-devel@@gnu.org.
 @section Socket Directory
 @cindex socket directory
 
-The socket directory defaults either to @file{$HOME/.screen} or simply to
-@file{/tmp/screens} or preferably to @file{/usr/local/screens} chosen at
-compile-time. If @code{screen} is installed
+The socket directory defaults to @file{$HOME/.screen}. A global socket
+directory can be chosen at compile-time with the
+@code{--enable-socket-dir} configure option (@file{/run/screen} if no
+path is given). If @code{screen} is installed
 setuid root, then the administrator should compile screen with an
-adequate (not NFS mounted) @code{SOCKDIR}. If @code{screen} is not
+adequate (not NFS mounted) socket directory. If @code{screen} is not
 running setuid-root, the user can specify any mode 700 directory in the
 environment variable @code{$SCREENDIR}.
 
@@ -416,7 +417,7 @@ Tell @code{screen} to turn on automatic output logging for the
 windows.
 
 @item -Logfile "file"
-By default logfile name is "screenlog.0". You can set new logfile name
+By default the logfile name is "screenlog.0". You can set a new logfile name
 with the @code{-Logfile} option.
 
 @item -m
@@ -447,12 +448,12 @@ specific window or you want to send a command via the @samp{-X}
 option to a specific window. As with screen's select command, @samp{-}
 selects the blank window. As a special case for reattach, @samp{=}
 brings up the windowlist on the blank window, while a @samp{+} will
-create new window. The command will not be executed if the specified
+create a new window. The command will not be executed if the specified
 window could not be found.
 
 @item -P
-Turns authentication on. By default @code{screen} allows to attach without
-enter the user's password. This option changes this behavior, i.e.
+Turns authentication on. By default @code{screen} allows attaching without
+entering the user's password. This option changes this behavior, i.e.
 enables authentication.
 The same effect can be done by using "auth on" command.
 
@@ -527,7 +528,7 @@ This option is equivalent to the @code{shelltitle} command
 (@pxref{Shell}).
 
 @item -T @var{term}
-Set the $TERM enviroment variable for new windows to the specified
+Set the $TERM environment variable for new windows to the specified
 @emph{term}, overriding Screen's automatic terminal-name selection.
 By default, Screen first tries @code{screen.@var{term}} (where
 @var{term} is the current value of @code{$TERM}), then falls back to
@@ -586,7 +587,7 @@ to be executed at startup, or on the fly using the @code{colon} command.
 @cindex screenrc
 When @code{screen} is invoked, it executes initialization commands from
 the files @file{.screenrc} in the user's home directory and
-@file{/usr/local/etc/screenrc}.  These defaults can be overridden in the 
+@file{/etc/screenrc}. These defaults can be overridden in the
 following ways:
 For the global screenrc file @code{screen} searches for the environment
 variable @code{$SYSTEM_SCREENRC} (this override feature may be disabled at
@@ -1176,7 +1177,7 @@ Select default c1 processing behavior.
 @xref{Character Processing}.
 
 @item defcharset [@var{set}]
-Change defaul character set slot designation.
+Change default character set slot designation.
 @xref{Character Processing}.
 
 @item defencoding @var{enc}
@@ -1491,6 +1492,8 @@ Set default message wait.
 Go into single or multi user mode.
 @xref{Multiuser Session}.
 
+@item nethack @var{state}
+Use @code{nethack}-like messages.  @xref{Nethack}.
 @item next
 Switch to the next window.
 @xref{Selecting}.
@@ -1583,8 +1586,8 @@ Kill current region.
 Delete the screen-exchange file.
 @xref{Screen Exchange}.
 
-@item rendition bell | monitor | silence | so @var{attr} [@var{color}]
-Change text attributes in caption for flagged windows.
+@item rendition (bell | monitor | silence | so) @var{format}
+Change window and message highlighting.
 @xref{Rendition}.
 
 @item reset
@@ -1647,7 +1650,7 @@ Slow down pasting in windows.
 Run commands from a file.
 @xref{Source}.
 
-@item sorendition [@var{attr} [@var{color}]]
+@item sorendition [@var{format}]
 Deprecated. Use @code{rendition so} instead.
 @xref{Rendition}.
 
@@ -1776,8 +1779,6 @@ Keep dead windows.
 This section describes the commands for creating a new window for
 running programs.  When a new window is created, the first available
 number is assigned to it.
-The number of windows is limited at compile-time by the MAXWIN
-configuration parameter (which defaults to 40).
 
 @menu
 * Chdir::                       Change the working directory for new windows.
@@ -1820,7 +1821,7 @@ the all-capability-flag (@samp{-a}) and scrollback option
 (@samp{-h @var{num}}) may be specified with each command. 
 The option (@samp{-M}) turns monitoring on for this window.
 The option (@samp{-L}) turns output logging on for this window.
-If an optional number @var{n} in the range 0@dots{}MAXWIN-1 is given,
+If an optional number @var{n} is given,
 the window number @var{n} is assigned to the newly created window (or,
 if this number is already in-use, the next available number).  If a
 command is specified after @code{screen}, this command (with the given
@@ -2101,9 +2102,7 @@ If no window number is specified, you get prompted for an
 identifier. This can be a window name (title) or a number.
 When a new window is established, the lowest available number
 is assigned to this window.
-Thus, the first window can be activated by @code{select 0}; there
-can be no more than 10 windows present simultaneously (unless screen is
-compiled with a higher MAXWIN setting).
+Thus, the first window can be activated by @code{select 0}.
 There are two special arguments, @code{select -} switches to the
 internal blank window and @code{select .} switches to the
 current window. The latter is useful if used with screen's
@@ -2337,7 +2336,7 @@ single-user. In multi-user mode the commands @code{acladd}, @code{aclchg} and
 @deffnx Command addacl @var{usernames}
 (none)@*
 Enable users to fully access this screen session. @var{Usernames} can be one 
-user or a comma separated list of users. This command enables to attach to
+user or a comma separated list of users. This command allows them to attach to
 the @code{screen} session and performs the equivalent of
 @code{aclchg @var{usernames} +rwx "#?"}. To add a user with restricted access,
 use the @code{aclchg} command below. 
@@ -2734,7 +2733,7 @@ resize min      minimize current region
 Without any arguments, @code{screen} will prompt for how you would
 like to resize the current region.
 
-See @code{focusminsize} if you want to restrict the minimun size a region can have.
+See @code{focusminsize} if you want to restrict the minimum size a region can have.
 
 @end deffn
 
@@ -4700,7 +4699,7 @@ would bind the space key to the command that displays a list of windows
 (so that the command usually invoked by @kbd{C-a C-w} would also be
 available as @kbd{C-a space}), bind @kbd{C-f} to the command
 ``create a window with a TELNET connection to foobar'', and bind
-@key{ESC} to the command that creates an non-login window with title
+@key{ESC} to the command that creates a non-login window with title
 @samp{root} in slot #9, with a superuser shell and a scrollback buffer
 of 1000 lines.
 
@@ -5552,7 +5551,7 @@ otherwise, these files are overwritten each time.
 @deffn Command hardcopydir directory
 (none)@*
 Defines a directory where hardcopy files will be placed.
-If unset, hardcopys are dumped in screen's current working
+If unset, hardcopies are dumped in screen's current working
 directory.
 @end deffn
 
@@ -5658,13 +5657,14 @@ categories.
 * Bumpright::       Swaps window with next one on window list.
 * Collapse::        Collapses window list.
 * License::         Display the disclaimer page.
+* Nethack::         Use @code{nethack}-like messages.
 * Nonblock::        Disable flow-control to a display.
 * Number::          Change the current window's number.
 * Verbose::         Display window creation commands.
 * Version::         Display the version of @code{screen}.
 * Zombie::          Keep dead windows.
 * Printcmd::        Set command for VT100 printer port emulation.
-* Rendition::       Change text attributes in caption for flagged windows.
+* Rendition::       Change window and message highlighting.
 * Sorendition::     Change the text highlighting method.
 * Attrcolor::       Map attributes to colors.
 * Setsid::          Change process group management.
@@ -5782,6 +5782,22 @@ Display the disclaimer page. This is done whenever @code{screen} is
 started without options, which should be often enough.
 @end deffn
 
+@node Nethack
+@section Nethack
+@deffn Command nethack state
+(none)@*
+Changes the kind of error messages used by @code{screen}.  When you are
+familiar with the game @code{nethack}, you may enjoy the nethack-style
+messages which will often blur the facts a little, but are much funnier
+to read. Anyway, standard messages often tend to be unclear as well.
+
+This option is only available if @code{screen} was compiled with the
+NETHACK flag defined (@pxref{Installation}). The default setting is then
+determined by the presence of the environment variable
+@code{$NETHACKOPTIONS} and the file @code{~/.nethackrc} - if either one is
+present, the default is @code{on}.
+@end deffn
+
 @node Nonblock
 @section Nonblock
 @deffn Command nonblock [@var{state}|@var{numsecs}]
@@ -5878,10 +5894,12 @@ access to your terminal, they will be able to fire off print commands.
 
 @node Rendition
 @section Rendition
-@deffn Command rendition bell | monitor | silence | so @var{attr} [@var{color}]
+@deffn Command rendition (bell | monitor | silence | so) @var{format}
 (none)@*
-Change the way screen renders the titles of windows that have monitor
-or bell flags set in caption or hardstatus or windowlist.
+Change the way screen renders the titles of windows that have monitor,
+bell or silence flags set in caption, hardstatus or windowlist.
+The @code{so} setting controls message and selection highlighting.
+Quote the format if it contains spaces.
 See the chapter
 about string escapes (@pxref{String Escapes}) for the syntax of
 the modifiers. The default for monitor is currently @samp{=b} (bold,
@@ -5891,7 +5909,7 @@ for silence @samp{=u}.
 
 @node Sorendition
 @section Sorendition
-@deffn Command sorendition [@var{attr} [@var{color}]]
+@deffn Command sorendition [@var{format}]
 (none)@*
 This command has been deprecated. Use @code{rendition so} instead. 
 @end deffn
@@ -5979,7 +5997,7 @@ Sets a command that is run after the specified number of
 seconds inactivity is reached. This command will normally
 be the @code{blanker} command to create a screen blanker, but
 it can be any screen command. If no command is specified,
-only the timeout is set. A timeout of zero (ot the special
+only the timeout is set. A timeout of zero (or the special
 timeout @code{off}) disables the timer. If no arguments are
 given, the current settings are displayed.
 @end deffn
@@ -5988,7 +6006,7 @@ given, the current settings are displayed.
 (none)@*
 Activate the screen blanker. First the screen is cleared.
 If no blanker program is defined, the cursor is turned
-off, otherwise, the program is started and it's output is
+off, otherwise, the program is started and its output is
 written to the screen. The screen blanker is killed with
 the first keypress, the read key is discarded.
 
@@ -6134,9 +6152,8 @@ prefixed with @code{L} to generate long names, @code{w} and
 
 An attribute/color modifier is used to change the attributes or the
 color settings. Its format
-is @samp{[attribute modifier] [color description]}. The attribute modifier
-must be prefixed by a change type indicator if it can be confused with
-a color description. The following change types are known: 
+is @samp{[attribute modifier] [color description]}.
+The following change types are known:
 @table @code
 @item +
 add the specified set to the current attributes
@@ -6147,8 +6164,9 @@ invert the set in the current attributes
 @item =
 change the current attributes to the specified set
 @end table
-The attribute set can either be specified as a hexadecimal number or
-a combination of the following letters: 
+Without a change-type prefix, attributes are replaced and unspecified
+colors reset; with a prefix, unspecified colors are preserved.
+The attribute set is a combination of the following letters:
 @table @code
 @item d
 dim
@@ -6158,18 +6176,17 @@ underline
 bold
 @item r
 reverse
-@item s
-standout
-@item B
+@item i
+italic
+@item l
 blinking
 @end table
-The  old format of specifying colors by letters (k,r,g,y,b,m,c,w) is
-now deprecated. Colors are coded as 0-7 for basic ANSI, 0-255 for 256
+Colors are coded as 0-7 for basic ANSI, 0-255 for 256
 color mode, or for truecolor, either a hexadecimal code starting with
 x, or HTML notation as either 3 or 6 hexadecimal digits.
 Foreground and background are specified by putting a semicolon between
 them.
-Ex: @code{#FFF;#000} or @code{i7;0} is white on a black background.
+Ex: @code{#FFFFFF;#000000} or @code{7;0} is white on a black background.
 
 The following numbers are for basic ANSI:
 
@@ -6192,25 +6209,25 @@ cyan
 white
 @end table
 
-You can also use the pseudo-color 'i' to set just the brightness
-and leave the color unchanged.
+Use @samp{-} to reset a foreground or background color to its terminal
+default.
 As a special case, @samp{%@{-@}} restores the attributes and colors that
 were set before the last change was made (i.e. pops one level of the
 color-change stack).
 
 Examples:
 @table @samp
-@item i2
+@item 10
 set color to bright green
-@item +b r
+@item +b 1
 use bold red
-@item #F00;FFA
+@item #F00;#FFA
 write in bright red color on a pale yellow background
 @item %-Lw%@{#AAA;#006@}%50>%n%f* %t%@{-@}%+Lw%<
 The  available windows centered at the current window and truncated
 to the available width. The current window is displayed white on blue.
 This can be used with @samp{hardstatus alwayslastline}.
-@item %?%F%@{;2@}%?%3n %t%? [%h]%?
+@item %?%F%@{;1@}%?%3n %t%? [%h]%?
 The window number and title and the window's hardstatus, if one is set.
 Also use a red background if this is the active focus.
 Useful for @samp{caption string}.
@@ -6233,6 +6250,9 @@ Number of lines on the terminal (overrides termcap entry).
 
 @item LOCKPRG
 Screen lock program.
+
+@item NETHACKOPTIONS
+Turns on @code{nethack} option.
 
 @item PATH
 Used for locating programs to run.
@@ -6274,27 +6294,27 @@ Window number of a window (at creation time).
 @cindex files
 
 @table @file
-@item .../screen-5.0.2/etc/screenrc
-@itemx .../screen-5.0.2/etc/etcscreenrc
+@item .../screen-5.0.3/etc/screenrc
+@itemx .../screen-5.0.3/etc/etcscreenrc
 Examples in the @code{screen} distribution package for private and
 global initialization files.
 
 @item @code{$SYSTEM_SCREENRC}
-@itemx /local/etc/screenrc
+@itemx /etc/screenrc
 @code{screen} initialization commands
 
 @item @code{$SCREENRC}
 @itemx @code{$HOME}/.iscreenrc
 @itemx @code{$HOME}/.screenrc
-Read in after /local/etc/screenrc
+Read in after /etc/screenrc
 
 @item @code{$SCREENDIR}/S-@var{login}
 
-@item /local/screens/S-@var{login}
+@item @code{$HOME}/.screen
 Socket directories (default)
 
-@item /usr/tmp/screens/S-@var{login}
-Alternate socket directories.
+@item /run/screen/S-@var{login}
+Global socket directory (if configured with @code{--enable-socket-dir}).
 
 @item @var{socket directory}/.termcap
 Written by the @code{dumptermcap} command

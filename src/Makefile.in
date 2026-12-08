@@ -34,6 +34,7 @@ SCREENENCODINGS = $(datadir)/screen/utf8encodings
 CC = @CC@
 CFLAGS = @CFLAGS@ -Wall -Wextra -std=gnu23
 CPPFLAGS = @CPPFLAGS@ -iquote $(srcdir) -DSCREENENCODINGS='"$(SCREENENCODINGS)"' -DBUILD_DATE='"$(BUILD_DATE)"'
+CPPFLAGS = @CPPFLAGS@ -iquote. -iquote$(srcdir) -DSCREENENCODINGS='"$(SCREENENCODINGS)"' -DBUILD_DATE='"$(BUILD_DATE)"'
 LDFLAGS = @LDFLAGS@
 LIBS = @LIBS@
 
@@ -52,7 +53,7 @@ CFILES=	screen.c \
 	acls.c ansi.c attacher.c backtick.c canvas.c comm.c \
 	display.c encoding.c fileio.c help.c input.c kmapdef.c layer.c \
 	layout.c list_display.c list_generic.c list_license.o list_window.c logfile.c mark.c \
-	misc.c process.c pty.c resize.c sched.c search.c socket.c telnet.c \
+	misc.c nethack.c process.c pty.c resize.c sched.c search.c socket.c telnet.c \
 	term.c termcap.c tty.c utmp.c viewport.c window.c winmsg.c \
 	winmsgbuf.c winmsgcond.c
 OFILES=$(CFILES:c=o)
@@ -266,6 +267,9 @@ sched.o: sched.c config.h screen.h os.h ansi.h sched.h acls.h comm.h \
  layer.h term.h image.h canvas.h display.h layout.h viewport.h window.h \
  logfile.h
 telnet.o: telnet.c config.h comm.h
+nethack.o: nethack.c config.h nethack.h screen.h os.h ansi.h sched.h acls.h \
+ comm.h layer.h term.h image.h canvas.h display.h layout.h viewport.h \
+ window.h logfile.h
 encoding.o: encoding.c config.h screen.h os.h ansi.h sched.h acls.h \
  comm.h layer.h term.h image.h canvas.h display.h layout.h viewport.h \
  window.h logfile.h encoding.h fileio.h
