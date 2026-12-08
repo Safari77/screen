@@ -897,6 +897,52 @@ static void comb_tofront(int i)
 	}
 }
 
+static void comb_cleanup_mlines(struct mline *mlines, int nlines, int width,
+				unsigned int old_c, unsigned int new_c)
+{
+	int y, x;
+	unsigned int old_font = old_c >> 8;
+	unsigned int old_image = old_c & 0xff;
+	unsigned int new_font = new_c >> 8;
+	unsigned int new_image = new_c & 0xff;
+
+	if (!mlines || nlines <= 0 || width <= 0)
+		return;
+	for (y = 0; y < nlines; y++) {
+		struct mline *ml = &mlines[y];
+		if (ml->font == null || !ml->font || !ml->image)
+			continue;
+		for (x = 0; x < width; x++) {
+			if (ml->font[x] == old_font && ml->image[x] == old_image) {
+				ml->image[x] = new_image;
+				ml->font[x] = new_font;
+			}
+		}
+	}
+}
+
+static void comb_delete_from_buffers(int root, unsigned int idx)
+{
+	unsigned int old_c = idx + 0xd800;
+	unsigned int new_c = combchars[idx]->c1;
+	unsigned int j;
+	Window *p;
+
+	for (j = combchars[root]->c1; j < combchars[root]->c2; j++) {
+		if (j != idx && combchars[j] && combchars[j]->c1 == old_c)
+			combchars[j]->c1 = new_c;
+	}
+
+	for (p = mru_window; p; p = p->w_next) {
+		if (p->w_encoding != UTF8)
+			continue;
+		comb_cleanup_mlines(p->w_mlines, p->w_height, p->w_width, old_c, new_c);
+		comb_cleanup_mlines(p->w_hlines, p->w_histheight, p->w_width, old_c, new_c);
+		comb_cleanup_mlines(p->w_alt.mlines, p->w_alt.height, p->w_alt.width, old_c, new_c);
+		comb_cleanup_mlines(p->w_alt.hlines, p->w_alt.histheight, p->w_alt.width, old_c, new_c);
+	}
+}
+
 void utf8_handle_comb(unsigned int c, struct mchar *mc)
 {
 	int root;
@@ -947,7 +993,8 @@ void utf8_handle_comb(unsigned int c, struct mchar *mc)
 			mc->font = 0;
 			return;
 		}
-		/* FIXME: delete old char from all buffers */
+		/* delete old char from all buffers */
+		comb_delete_from_buffers(root, i);
 	} else if (!combchars[i]) {
 		combchars[i] = malloc(sizeof(struct combchar));
 		if (!combchars[i])
