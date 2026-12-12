@@ -57,7 +57,9 @@
    * choose the password database. Select it explicitly instead.
    */
   #if defined(__OpenBSD__)
-    #define SCREEN_PW_BSD 1		/* getpwnam_shadow() */
+    #define PW_OPENBSD 1	/* getpwnam_shadow()    */
+  #elif defined(__FreeBSD__) || defined(__NetBSD__) || defined(__APPLE__)
+    #define PW_BSDPWD  1	/* getpwnam() via pwd.h */
   #else
     #include <shadow.h>
     #if defined(__has_include)
@@ -1306,7 +1308,7 @@ static bool CheckPassword(const char *password) {
 	char *passwd;
 	const char *stored;
 
-#ifdef SCREEN_PW_BSD
+#if defined(PW_OPENBSD) || defined(PW_BSDPWD)
 	struct passwd *p;
 #else
 	struct spwd *p;
@@ -1318,8 +1320,11 @@ static bool CheckPassword(const char *password) {
 	if (seteuid(0) || setegid(0))
 		Panic(0, "\r\ncan't get root uid/gid\r\n");
 
-#ifdef SCREEN_PW_BSD
+#ifdef PW_OPENBSD
 	p = getpwnam_shadow(ppp->pw_name);
+	stored = p ? p->pw_passwd : NULL;
+#elif defined(PW_BSDPWD)
+	p = getpwnam(ppp->pw_name);
 	stored = p ? p->pw_passwd : NULL;
 #else
 	p = getspnam(ppp->pw_name);
@@ -1330,7 +1335,7 @@ static bool CheckPassword(const char *password) {
 		strcpy(hash, stored);
 	else
 		stored = NULL;
-#ifndef SCREEN_PW_BSD
+#if !defined(PW_OPENBSD) && !defined(PW_BSDPWD)
 	/* sp_expire is in days since the epoch, -1 means "never" */
 	if (p && p->sp_expire >= 0 && (long)p->sp_expire <= (long)(time(NULL) / 86400))
 		stored = NULL;
