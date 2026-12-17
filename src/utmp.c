@@ -104,6 +104,11 @@ void SlotToggle(bool how)
 
 void SlotToggle(bool how)
 {
+	/* there may be no foreground window, e.g. on a blank display */
+	if (!fore) {
+		Msg(0, "No window.");
+		return;
+	}
 	if (fore->w_type != W_TYPE_PTY) {
 		Msg(0, "Can only work with normal windows.\n");
 		return;
@@ -211,10 +216,13 @@ void RemoveLoginSlot(void)
 		struct stat stb;
 		char *tty;
 		D_loginttymode = 0;
-		if ((tty = GetPtsPathOrSymlink(D_userfd)) && stat(tty, &stb) == 0 && stb.st_uid == real_uid && !CheckTtyname(tty)
-		    && ((int)stb.st_mode & 0777) != 0666) {
+		if ((tty = GetPtsPathOrSymlink(D_userfd))
+                && fstat(D_userfd, &stb) == 0
+                && stb.st_uid == real_uid
+                && !CheckTtyname(tty)
+                && ((int)stb.st_mode & 0777) != 0666) {
 			D_loginttymode = (int)stb.st_mode & 0777;
-			chmod(D_usertty, stb.st_mode & 0600);
+			fchmod(D_userfd, stb.st_mode & 0600);
 		}
 	}
 }
@@ -334,7 +342,7 @@ int RemoveUtmp(Window *win)
 static struct utmpx *getutslot(slot_t slot)
 {
 	struct utmpx u = { 0 };
-	memcpy(u.ut_line, (char *)slot, ARRAY_SIZE(u.ut_line));
+	strncpy(u.ut_line, (char *)slot, ARRAY_SIZE(u.ut_line));
 	setutxent();
 	return getutxline(&u);
 }
@@ -384,10 +392,10 @@ static void makeuser(struct utmpx *u, char *line, char *user, pid_t pid)
 {
 	time_t now;
 	u->ut_type = USER_PROCESS;
-	memcpy(u->ut_user, user, ARRAY_SIZE(u->ut_user));
+	strncpy(u->ut_user, user, ARRAY_SIZE(u->ut_user));
 	/* Now the tricky part... guess ut_id */
-	memcpy(u->ut_id, line + 3, ARRAY_SIZE(u->ut_id));
-	memcpy(u->ut_line, line, ARRAY_SIZE(u->ut_line));
+	strncpy(u->ut_id, strlen(line) > 3 ? line + 3 : line, ARRAY_SIZE(u->ut_id));
+	strncpy(u->ut_line, line, ARRAY_SIZE(u->ut_line));
 	u->ut_pid = pid;
 	/* must use temp variable because of NetBSD/sparc64, where
 	 * ut_xtime is long(64) but time_t is int(32) */

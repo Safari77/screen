@@ -203,7 +203,7 @@ static int lf_secreopen(char *name, int wantfd, struct Log *l)
 	int got_fd;
 
 	close(wantfd);
-	if (((got_fd = secopen(name, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NOCTTY, 0666)) < 0) || lf_move_fd(got_fd, wantfd) < 0) {
+	if (((got_fd = secopen(name, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NOCTTY, 0644)) < 0) || lf_move_fd(got_fd, wantfd) < 0) {
 		if (got_fd >= 0)
 			close(got_fd);
 		logfclose(l);
@@ -524,6 +524,7 @@ int main(int argc, char **argv)
 						SocketMatch = *++argv;
 						argc--;
 					}
+					ap = NULL;
 					break;
 				case 'L':
 					if (!strcmp(ap + 1, "ogfile")) {
@@ -1004,9 +1005,9 @@ int main(int argc, char **argv)
 		if (detached)
 			exit(0);
 		if (SocketMatch)
-			sprintf(socknamebuf, "%d.%s", MasterPid, SocketMatch);
+			snprintf(socknamebuf, sizeof(socknamebuf), "%d.%s", MasterPid, SocketMatch);
 		else
-			sprintf(socknamebuf, "%d.%s.%s", MasterPid, stripdev(attach_tty), HostName);
+			snprintf(socknamebuf, sizeof(socknamebuf), "%d.%s.%s", MasterPid, stripdev(attach_tty), HostName);
 		for (ap = socknamebuf; *ap; ap++)
 			if (*ap == '/')
 				*ap = '-';
@@ -1067,16 +1068,13 @@ int main(int argc, char **argv)
 
 	if (SocketMatch) {
 		/* user started us with -S option */
-		sprintf(socknamebuf, "%d.%s", (int)getpid(), SocketMatch);
+		snprintf(socknamebuf, sizeof(socknamebuf), "%d.%s", (int)getpid(), SocketMatch);
 	} else {
-		sprintf(socknamebuf, "%d.%s.%s", (int)getpid(), stripdev(attach_tty), HostName);
+		snprintf(socknamebuf, sizeof(socknamebuf), "%d.%s.%s", (int)getpid(), stripdev(attach_tty), HostName);
 	}
 	for (ap = socknamebuf; *ap; ap++)
 		if (*ap == '/')
 			*ap = '-';
-	if (strlen(socknamebuf) > FILENAME_MAX) {
-		socknamebuf[FILENAME_MAX] = 0;
-	}
 	snprintf(SocketPath + strlen(SocketPath), sizeof(SocketPath) - strlen(SocketPath), "/%s", socknamebuf);
 
 	ServerSocket = MakeServerSocket();
@@ -1252,9 +1250,6 @@ static void DoWait(void)
 	{
 		for (win = mru_window; win; win = win->w_prev_mru) {
 			if ((win->w_pid && pid == win->w_pid) || (win->w_deadpid && pid == win->w_deadpid)) {
-				/* child has ceased to exist */
-				win->w_pid = 0;
-
 				if (WIFSTOPPED(wstat)) {
 #ifdef SIGTTIN
 					if (WSTOPSIG(wstat) == SIGTTIN) {
@@ -1273,6 +1268,10 @@ static void DoWait(void)
 					if (killpg(pid, SIGCONT))
 						kill(pid, SIGCONT);
 				} else {
+					/* Child has ceased to exist. Clear w_pid only here:
+					 * a merely stopped child is still alive and must stay
+					 * associated with its window. */
+					win->w_pid = 0;
 					/* Screen will detect the window has died when the window's
 					 * file descriptor signals EOF (which it will do when the process in
 					 * the window terminates). So do this in a timeout of 10 seconds.

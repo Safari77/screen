@@ -8,7 +8,7 @@
 @finalout
 @setchapternewpage odd
 @c %**end of header
-@set version 5.0.3
+@set version 5.0.4
 
 @direntry
 * Screen: (screen).             Full-screen window manager.
@@ -53,7 +53,7 @@ by the Foundation.
 @title GNU Screen
 @subtitle The virtual terminal manager
 @subtitle for Version @value{version}
-@subtitle Nov 2026
+@subtitle Dec 2026
 
 @page
 @vskip 0pt plus 1filll
@@ -6111,6 +6111,9 @@ all window numbers and names except the current one
 last two digits of the year number
 @item Y
 full year number
+@item z
+seconds of the current time, two digits (00-60). Using it makes
+screen redraw the status line every second.
 @item ?
 the part to the next @code{%?} is displayed only if a @code{%} escape
 inside the part expands to a non-empty string
@@ -6294,8 +6297,8 @@ Window number of a window (at creation time).
 @cindex files
 
 @table @file
-@item .../screen-5.0.3/etc/screenrc
-@itemx .../screen-5.0.3/etc/etcscreenrc
+@item .../screen-5.0.4/etc/screenrc
+@itemx .../screen-5.0.4/etc/etcscreenrc
 Examples in the @code{screen} distribution package for private and
 global initialization files.
 
@@ -6351,9 +6354,8 @@ Program for locking the terminal.
 Originally created by Oliver Laumann. For a long time maintained
 and developed by Juergen Weigert, Michael Schroeder, Micah Cowan
 and Sadrul Habib Chowdhury.
-
-Since 2015 maintained and developed by Amadeusz Slawinski
-<amade@@asmblr.net> and Alexander Naumov <alexander_naumov@@opensuse.org>.
+From 2015 to 2024 by Amadeusz Slawinski and Alexander Naumov.
+Since 2026 maintained and developed by Alexander Naumov and Peter Dey.
 
 @node Contributors
 @section Contributors

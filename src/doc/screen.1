@@ -1,6 +1,6 @@
 .\" vi:set wm=5
 .\" t
-.TH SCREEN 1 "Nov 2026" "GNU Screen 5.0.3"
+.TH SCREEN 1 "Dec 2026" "GNU Screen 5.0.4"
 .ds Q \(dq
 .ds U \(dq
 .
@@ -4113,6 +4113,10 @@ the executed command without arguments running in this windows
 year (four numbers like '2024')
 .IP y
 last two digits of the year (for example, '24')
+.IP z
+seconds of the current time, two digits (00-60). Using it makes
+.I screen
+redraw the status line every second.
 .IP ?
 the part to the next '%?' is displayed only if a '%' escape
 inside the part expands to a non-empty string
@@ -5213,8 +5217,8 @@ Window number of a window (at creation time).
 
 .SH FILES
 .PD 0
-.IP .../screen-5.0.3/etc/screenrc 34
-.IP .../screen-5.0.3/etc/etcscreenrc
+.IP .../screen-5.0.4/etc/screenrc 34
+.IP .../screen-5.0.4/etc/etcscreenrc
 Examples in the 
 .I screen
 distribution package for private and global initialization files.
@@ -5253,9 +5257,9 @@ Program that locks a terminal.
 .SH AUTHORS
 Originally created by Oliver Laumann. For a long time maintained
 and developed by Juergen Weigert, Michael Schroeder, Micah Cowan
-and Sadrul Habib Chowdhury. Since 2015 maintained and developed
-by Amadeusz Slawinski <amade@asmblr.net>
-and Alexander Naumov <alexander_naumov@opensuse.org>.
+and Sadrul Habib Chowdhury.
+From 2015 to 2024 by Amadeusz Slawinski and Alexander Naumov.
+Since 2026 maintained and developed by Alexander Naumov and Peter Dey.
 
 .SH COPYLEFT
 .nf

@@ -5,10 +5,12 @@
 
 
 
-Short introduction to screen (Version 5.0.3)
+Short introduction to screen (Version 5.0.4)
 
 Send bugreports, fixes, enhancements, t-shirts, money, beer & pizza to 
                           screen-devel@gnu.org
+
+Security issues please report to alexander_naumov@opensuse.org
 
 Screen provides you with an ANSI/vt100 terminal emulator, which can multiplex
 up to 10 pseudo-terminals. On startup, it executes $SHELL in window 0.

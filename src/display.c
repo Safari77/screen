@@ -1160,10 +1160,11 @@ void ScrollV(int xs, int ys, int xe, int ye, int n, int bce)
 void SetAttr(int new)
 {
 	int i, j, old, typ;
-	old = D_rend.attr;
 
 	if (!display)
 		return;
+	/* read D_rend only after display is known to be valid */
+	old = D_rend.attr;
 	if (old == new)
 		return;
 	D_rend.attr = new;
@@ -2234,7 +2235,8 @@ void Flush(int progress)
 			pfd[0].fd = D_userfd;
 			pfd[0].events = POLLOUT;
 
-			wr = poll(pfd, ARRAY_SIZE(pfd), progress / 1000);
+			/* progress is given in seconds, poll() wants milliseconds */
+			wr = poll(pfd, ARRAY_SIZE(pfd), progress * 1000);
 
 			if (wr == -1) {
 				if (errno == EINTR)
