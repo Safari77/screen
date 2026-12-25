@@ -170,7 +170,6 @@ static struct digraph digraphs[MAX_DIGRAPH + 1] = {
 	{{'P', 'd'}, 163},	/* £ */
 	{{'o', 'x'}, 164},	/* ¤ */
 	{{'C', 'u'}, 164},	/* ¤ */
-	{{'C', 'u'}, 164},	/* ¤ */
 	{{'E', 'u'}, 164},	/* ¤ */
 	{{'Y', '-'}, 165},	/* ¥ */
 	{{'Y', 'e'}, 165},	/* ¥ */
@@ -351,8 +350,10 @@ static int parse_input_int(const char *buf, size_t len, int *val)
 {
 	int x = 0;
 	size_t i;
-	if (len >= 1 && ((*buf == 'U' && buf[1] == '+') || (*buf == '0' && (buf[1] == 'x' || buf[1] == 'X')))) {
+	if (len >= 2 && ((*buf == 'U' && buf[1] == '+') || (*buf == '0' && (buf[1] == 'x' || buf[1] == 'X')))) {
 		x = 0;
+		if (len > 2 + 6)	/* at most 6 hex digits (U+10FFFF) */
+			return 0;
 		for (i = 2; i < len; i++) {
 			if (buf[i] >= '0' && buf[i] <= '9')
 				x = x * 16 | (buf[i] - '0');
@@ -365,12 +366,16 @@ static int parse_input_int(const char *buf, size_t len, int *val)
 		}
 	} else if (buf[0] == '0') {
 		x = 0;
+		if (len > 1 + 7)	/* at most 7 octal digits */
+			return 0;
 		for (i = 1; i < len; i++) {
 			if (buf[i] < '0' || buf[i] > '7')
 				return 0;
 			x = x * 8 | (buf[i] - '0');
 		}
 	} else
+		return 0;
+	if (x > 0x10FFFF)	/* not a valid Unicode code point */
 		return 0;
 	*val = x;
 	return 1;
@@ -3319,7 +3324,8 @@ static void DoCommandSessionname(struct action *act)
 			OutputMsg(errno, "%s: failed to rename(%s, %s)", rc_name, SocketPath, buf);
 			return;
 		}
-		strncpy(SocketPath, buf, ARRAY_SIZE(SocketPath));
+		strncpy(SocketPath, buf, ARRAY_SIZE(SocketPath) - 1);
+		SocketPath[ARRAY_SIZE(SocketPath) - 1] = '\0';
 		MakeNewEnv();
 		WindowChanged(NULL, WINESC_SESS_NAME);
 	}
@@ -3736,10 +3742,15 @@ static void DoCommandAclgrp(struct action *act)
 		g = u->u_group;
 		while (g) {
 			ngroups++;
-			sprintf(p, "%s ", g->u->u_name);
-			p += strlen(p);
-			if (p > buf + 200)
+			size_t left = sizeof(buf) - (size_t)(p - buf);
+			int n = snprintf(p, left, "%s ", g->u->u_name);
+			if (n < 0 || (size_t)n >= left) {
+				/* does not fit: drop the partial entry and stop */
+				*p = '\0';
+				ngroups--;
 				break;
+			}
+			p += n;
 			g = g->next;
 		}
 		if (ngroups)
@@ -3981,6 +3992,10 @@ static void DoCommandDigraph(struct action *act)
 			return;
 		}
 		i = digraph_find(args[0]);
+		if (i >= MAX_DIGRAPH) {
+			OutputMsg(0, "digraph table is full (max %d entries)", MAX_DIGRAPH);
+			return;
+		}
 		digraphs[i].d[0] = args[0][0];
 		digraphs[i].d[1] = args[0][1];
 		if (!parse_input_int(args[1], argl[1], &digraphs[i].value)) {
@@ -6033,6 +6048,10 @@ char *AddWindows(WinMsgBufContext *wmbc, int len, int flags, int where)
 	}
 
 	cur = GetWindowByNumber(where);
+	if (cur == NULL && (flags & 4)) {
+		*s = 0;
+		return ss;
+	}
 
 	for (win = (flags & 4) ? cur->w_next : first_window; win; win = win->w_next) {
 		uint64_t rend = 0;
@@ -6784,8 +6803,11 @@ static void suFin(char *buf, size_t len, void *data)
 		strcpy(p = i->pw2, "\377");
 		l = ARRAY_SIZE(i->pw2) - 1;
 	}
-	if (buf && len)
-		strncpy(p, buf, 1 + ((l < len) ? l : len));
+	if (buf && len) {
+		size_t n = (l < len) ? l : len;
+		memcpy(p, buf, n);
+		p[n] = '\0';
+	}
 	if (!*i->name)
 		Input("Screen User: ", ARRAY_SIZE(i->name) - 1, INP_COOKED, suFin, (char *)i, 0);
 	else if (!*i->pw1)
@@ -6795,6 +6817,10 @@ static void suFin(char *buf, size_t len, void *data)
 	else {
 		if ((p = DoSu(i->up, i->name, i->pw2, i->pw1)))
 			Msg(0, "%s", p);
+
+#if !defined(__NetBSD__) && !defined(__APPLE__)
+		explicit_bzero(i, sizeof(*i));
+#endif
 		free((char *)i);
 	}
 }
@@ -6869,7 +6895,7 @@ static void digraph_fn(char *buf, size_t len, void *data)
 		return;
 	if (!parse_input_int(buf, len, &x)) {
 		i = digraph_find(buf);
-		if ((x = digraphs[i].value) <= 0) {
+		if (i >= (int)ARRAY_SIZE(digraphs) || (x = digraphs[i].value) <= 0) {
 			Msg(0, "Unknown digraph");
 			return;
 		}

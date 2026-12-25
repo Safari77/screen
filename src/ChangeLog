@@ -1,3 +1,15 @@
+Version 5.0.4 (22/12/26):
+  * Add new escape %z for seconds (#69033)
+  * The command 'nethack' is back :) (#68038)
+  * Add OSC 52 support to set OS clipboard (#63217)
+  * Clear the structure holding the passwords with
+    explicit_bzero() before freeing it
+  * Rewritten escape sequences code base
+  * Additional security checks and improvements
+  * Fixes:
+	- Fix problem with 'dinfo' command (#68710)
+	- Removed stale documentation for deleted MAXWIN command (#68979)
+
 Version 5.0.3 (25/11/26):
   * Fixes:
 	- encoding fixes
